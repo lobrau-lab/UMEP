@@ -270,10 +270,29 @@ test('MLX DPO vs ORPO memory estimator models 2x in-memory reference model vs 0 
   assert.ok(dpoCached.referenceWeightsGb < 0.5);
   assert.equal(dpoCached.m5FitLevel, 'ok');
 
-  const cli = generatePreferenceMlxCli({ ...baseCfg, algorithm: 'orpo', beta: 0.2 });
+  const cli = generatePreferenceMlxCli({
+    ...baseCfg,
+    algorithm: 'orpo',
+    lossObjective: 'orpo_length_norm',
+    beta: 0.2,
+  });
   assert.ok(cli.includes('--train-mode orpo'));
+  assert.ok(cli.includes('--loss-type odds_ratio_len_norm'));
   assert.ok(cli.includes('--beta 0.20'));
   assert.ok(cli.includes('--grad-checkpoint'));
+
+  const ipoEstimate = estimatePreferenceAlignmentMemory({
+    ...baseCfg,
+    algorithm: 'dpo',
+    lossObjective: 'ipo',
+  });
+  assert.equal(ipoEstimate.resolvedLoss.cliValue, 'ipo');
+  const ipoCli = generatePreferenceMlxCli({
+    ...baseCfg,
+    algorithm: 'dpo',
+    lossObjective: 'ipo',
+  });
+  assert.ok(ipoCli.includes('--loss-type ipo'));
 });
 
 test('MLX 2/3/4/8-bit affine group-size quantization models scale/bias overhead and quality trade-offs', () => {

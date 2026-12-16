@@ -4,6 +4,74 @@
 
 export type PreferenceAlgorithm = 'dpo' | 'orpo';
 
+export type PreferenceLossObjective =
+  | 'sigmoid'
+  | 'ipo'
+  | 'hinge'
+  | 'cdpo'
+  | 'orpo_odds_ratio'
+  | 'orpo_length_norm';
+
+export interface LossObjectiveMeta {
+  id: PreferenceLossObjective;
+  algorithm: PreferenceAlgorithm;
+  label: string;
+  cliValue: string;
+  formula: string;
+  guidance: string;
+}
+
+export const LOSS_OBJECTIVES: LossObjectiveMeta[] = [
+  {
+    id: 'sigmoid',
+    algorithm: 'dpo',
+    label: 'Sigmoid DPO (Bradley-Terry)',
+    cliValue: 'sigmoid',
+    formula: 'L = -log σ(β · [Δlog π_θ - Δlog π_ref])',
+    guidance: 'Canonical DPO logistic objective; best default when preference labels are clean.',
+  },
+  {
+    id: 'ipo',
+    algorithm: 'dpo',
+    label: 'IPO (Identity Preference Opt.)',
+    cliValue: 'ipo',
+    formula: 'L = ([Δlog π_θ - Δlog π_ref] - 1 / (2β))²',
+    guidance: 'Quadratic margin regularizer that prevents overfitting on deterministic preference pairs.',
+  },
+  {
+    id: 'hinge',
+    algorithm: 'dpo',
+    label: 'Hinge Margin DPO',
+    cliValue: 'hinge',
+    formula: 'L = max(0, 1 - β · [Δlog π_θ - Δlog π_ref])',
+    guidance: 'Hard-margin ranking objective; stops pushing probability mass once margin exceeds 1/β.',
+  },
+  {
+    id: 'cdpo',
+    algorithm: 'dpo',
+    label: 'Conservative DPO (Label Smoothing ε=0.1)',
+    cliValue: 'cdpo',
+    formula: 'L = -(1-ε)log σ(βΔ) - ε·log σ(-βΔ)',
+    guidance: 'Mitigates noisy or synthetic preference flips with built-in label smoothing.',
+  },
+  {
+    id: 'orpo_odds_ratio',
+    algorithm: 'orpo',
+    label: 'ORPO Monolithic Odds-Ratio',
+    cliValue: 'odds_ratio',
+    formula: 'L = L_SFT(y_w) - β · log σ(log [odds_θ(y_w) / odds_θ(y_l)])',
+    guidance: 'Reference-free joint SFT + log-odds ratio loss; eliminates 2× reference model weights.',
+  },
+  {
+    id: 'orpo_length_norm',
+    algorithm: 'orpo',
+    label: 'Length-Normalized ORPO',
+    cliValue: 'odds_ratio_len_norm',
+    formula: 'L = L_SFT(y_w) - β · log σ(log [odds_norm(y_w) / odds_norm(y_l)])',
+    guidance: 'Normalizes chosen/rejected log-odds by token length to prevent verbosity bias on M5.',
+  },
+];
+
 export type DpoReferenceStrategy =
   | 'in_memory_ref' // Standard DPO: separate frozen reference weights resident in unified memory (2x base weights)
   | 'adapter_toggle_ref' // PEFT / mlx-lm-lora LoRA disable-adapter forward pass (1x weights, ~1.8x step time)
@@ -13,6 +81,7 @@ export type MlxBasePrecision = 'mlx_4bit' | 'mlx_8bit' | 'bf16';
 
 export interface PreferenceTrainingConfig {
   algorithm: PreferenceAlgorithm;
+  lossObjective?: PreferenceLossObjective;
   modelName: string;
   paramsBillions: number;
   basePrecision: MlxBasePrecision;
@@ -37,6 +106,16 @@ export interface PreferenceMemoryEstimate {
   m5FitLevel: 'ok' | 'warn' | 'fail';
   betaGuidance: string;
   stepTimeFactor: string;
+  resolvedLoss: LossObjectiveMeta;
+}
+
+export function resolveLossObjective(
+  algorithm: PreferenceAlgorithm,
+  requested?: PreferenceLossObjective
+): LossObjectiveMeta {
+  const matched = LOSS_OBJECTIVES.find((o) => o.id === requested && o.algorithm === algorithm);
+  if (matched) return matched;
+  return LOSS_OBJECTIVES.find((o) => o.algorithm === algorithm) ?? LOSS_OBJECTIVES[0];
 }
 
 export function getBytesPerParam(precision: MlxBasePrecision): number {
@@ -53,6 +132,7 @@ export function getBytesPerParam(precision: MlxBasePrecision): number {
 export function estimatePreferenceAlignmentMemory(
   cfg: PreferenceTrainingConfig
 ): PreferenceMemoryEstimate {
+  const resolvedLoss = resolveLossObjective(cfg.algorithm, cfg.lossObjective);
   const bpp = getBytesPerParam(cfg.basePrecision);
   const policyWeightsGb = cfg.paramsBillions * bpp;
 
@@ -158,16 +238,19 @@ export function estimatePreferenceAlignmentMemory(
     m5FitLevel,
     betaGuidance,
     stepTimeFactor,
+    resolvedLoss,
   };
 }
 
 export function generatePreferenceMlxCli(cfg: PreferenceTrainingConfig): string {
   const safeModel = cfg.modelName.toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
+  const lossMeta = resolveLossObjective(cfg.algorithm, cfg.lossObjective);
   const lines = [
-    `# Apple MLX ${cfg.algorithm.toUpperCase()} Preference Alignment (macOS 26.2+ Metal 4 NAX)`,
+    `# Apple MLX ${cfg.algorithm.toUpperCase()} (${lossMeta.label}) — macOS 26.2+ Metal 4 NAX`,
     `mlx_lm_lora.train \\`,
     `  --model ./cas/${safeModel} \\`,
     `  --train-mode ${cfg.algorithm} \\`,
+    `  --loss-type ${lossMeta.cliValue} \\`,
     `  --data ./datasets/preference_pairs \\`,
     `  --beta ${cfg.beta.toFixed(2)} \\`,
     `  --batch-size 1 \\`,
@@ -190,7 +273,7 @@ export function generatePreferenceMlxCli(cfg: PreferenceTrainingConfig): string 
     lines.push(`  --grad-checkpoint \\`);
   }
 
-  lines.push(`  --adapter-path ./staging/adapters-${cfg.algorithm}-b${cfg.beta.toFixed(2)}`);
+  lines.push(`  --adapter-path ./staging/adapters-${cfg.algorithm}-${lossMeta.cliValue}-b${cfg.beta.toFixed(2)}`);
   return lines.join('\n');
 }
 
@@ -222,7 +305,7 @@ export interface MlxQuantEstimate {
   inferencePeakGb: number;
   qloraTrainingPeakGb: number;
   estimatedPplDeltaPct: number;
-  qualityTier: 'Near-Lossless' | 'Balanced Sweet Spot' | 'Aggressive (Verify Bench)' | 'Severe Degradation Risk';
+  qualityTier: 'Near-Lossless' | 'Sweet Spot' | 'Verify Bench' | 'High PPL Risk';
   qualityLevel: 'ok' | 'info' | 'warn' | 'fail';
   m5InferenceFit: 'Fits M5 32 GB (<24 GB)' | 'Tight (24–26 GB sysctl)' | 'Exceeds 32 GB M5';
   m5TrainFit: 'Fits M5 QLoRA (--grad-checkpoint)' | 'Needs 26 GB sysctl' | 'Exceeds M5 Training Cap';
@@ -286,19 +369,19 @@ export function estimateMlxGroupQuantization(cfg: MlxQuantConfig): MlxQuantEstim
     (basePplByBits[cfg.bits] * groupMultiplier[cfg.groupSize] * embedPenalty * sizeResilience).toFixed(2)
   );
 
-  let qualityTier: MlxQuantEstimate['qualityTier'] = 'Balanced Sweet Spot';
+  let qualityTier: MlxQuantEstimate['qualityTier'] = 'Sweet Spot';
   let qualityLevel: MlxQuantEstimate['qualityLevel'] = 'info';
   if (cfg.bits === 8) {
     qualityTier = 'Near-Lossless';
     qualityLevel = 'ok';
   } else if (cfg.bits === 4) {
-    qualityTier = 'Balanced Sweet Spot';
+    qualityTier = 'Sweet Spot';
     qualityLevel = 'ok';
   } else if (cfg.bits === 3) {
-    qualityTier = 'Aggressive (Verify Bench)';
+    qualityTier = 'Verify Bench';
     qualityLevel = 'warn';
   } else {
-    qualityTier = 'Severe Degradation Risk';
+    qualityTier = 'High PPL Risk';
     qualityLevel = 'fail';
   }
 

@@ -11,11 +11,13 @@ import {
 import { Play, Save, OctagonX, ShieldAlert, Scale, Copy, Check, CheckCircle2 } from 'lucide-react';
 import type { EngineeringSubject, JobLeaseRecord } from '../engine/contracts';
 import {
+  LOSS_OBJECTIVES,
   estimatePreferenceAlignmentMemory,
   generatePreferenceMlxCli,
   type DpoReferenceStrategy,
   type MlxBasePrecision,
   type PreferenceAlgorithm,
+  type PreferenceLossObjective,
 } from '../engine/mlxTools';
 
 interface TrainingLabProps {
@@ -61,6 +63,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
 
   // Dedicated DPO / ORPO Preference Alignment (Apple MLX) module state
   const [prefAlgo, setPrefAlgo] = useState<PreferenceAlgorithm>('dpo');
+  const [lossObjective, setLossObjective] = useState<PreferenceLossObjective>('sigmoid');
   const [prefSubjectId, setPrefSubjectId] = useState(subjects[2]?.id ?? subjects[0]?.id ?? '');
   const [prefPrecision, setPrefPrecision] = useState<MlxBasePrecision>('mlx_4bit');
   const [dpoRefStrategy, setDpoRefStrategy] = useState<DpoReferenceStrategy>('in_memory_ref');
@@ -72,6 +75,11 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
   const [copiedPrefCli, setCopiedPrefCli] = useState(false);
   const [prefLaunchNotice, setPrefLaunchNotice] = useState<string | null>(null);
 
+  const availableObjectives = useMemo(
+    () => LOSS_OBJECTIVES.filter((o) => o.algorithm === prefAlgo),
+    [prefAlgo]
+  );
+
   const prefSubject = subjects.find((s) => s.id === prefSubjectId) ?? subjects[0];
   const prefParamsBillions = Number(
     ((prefSubject?.resourceProfile.parameterCount ?? 14_770_000_000) / 1e9).toFixed(2)
@@ -80,6 +88,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
   const prefConfig = useMemo(
     () => ({
       algorithm: prefAlgo,
+      lossObjective,
       modelName: prefSubject?.identity.name ?? 'Codestral-22B-MLX-4bit',
       paramsBillions: prefParamsBillions,
       basePrecision: prefPrecision,
@@ -92,6 +101,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
     }),
     [
       prefAlgo,
+      lossObjective,
       prefSubject,
       prefParamsBillions,
       prefPrecision,
@@ -128,9 +138,9 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
 
     onLaunchJob({
       jobId: `job-${jobNum}`,
-      title: `${prefSubject.identity.name} · ${prefAlgo.toUpperCase()} (β=${beta.toFixed(2)}, ${refTag})`,
+      title: `${prefSubject.identity.name} · ${prefAlgo.toUpperCase()} [${prefMem.resolvedLoss.cliValue}] (β=${beta.toFixed(2)}, ${refTag})`,
       domain: '04. Training Lab',
-      method: `${prefAlgo.toUpperCase()} (Apple MLX · ${refTag})`,
+      method: `${prefAlgo.toUpperCase()} · ${prefMem.resolvedLoss.label}`,
       modelName: prefSubject.identity.name,
       trustTier: prefSubject.trustTier,
       nodeId: 'macos_m5_air',
@@ -142,11 +152,11 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
       loss: prefAlgo === 'orpo' ? 1.18 : 0.68,
       tokensPerSec: prefAlgo === 'orpo' ? 168 : dpoRefStrategy === 'adapter_toggle_ref' ? 96 : 132,
       peakMemoryGb: prefMem.totalPeakGb,
-      telemetryFile: `runs/job-${jobNum}/${prefAlgo}_metrics.jsonl`,
+      telemetryFile: `runs/job-${jobNum}/${prefAlgo}_${prefMem.resolvedLoss.cliValue}_metrics.jsonl`,
       checkpointStatus: 'none',
     });
     setPrefLaunchNotice(
-      `Issued fenced lease job-${jobNum} (${prefAlgo.toUpperCase()}, β=${beta.toFixed(2)}, est. ${prefMem.totalPeakGb.toFixed(2)} GB peak) on Apple M5 MLX.`
+      `Issued fenced lease job-${jobNum} (${prefAlgo.toUpperCase()} · ${prefMem.resolvedLoss.label}, β=${beta.toFixed(2)}, est. ${prefMem.totalPeakGb.toFixed(2)} GB peak) on Apple M5 MLX.`
     );
   };
 
@@ -221,6 +231,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
               type="button"
               onClick={() => {
                 setPrefAlgo('dpo');
+                setLossObjective('sigmoid');
                 setPrefLaunchNotice(null);
               }}
               className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
@@ -235,6 +246,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
               type="button"
               onClick={() => {
                 setPrefAlgo('orpo');
+                setLossObjective('orpo_odds_ratio');
                 setPrefLaunchNotice(null);
               }}
               className={`px-3 py-1 rounded font-medium transition-colors whitespace-nowrap ${
@@ -293,6 +305,39 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
                   <option value="mlx_8bit">MLX Affine 8-bit (~1.06 B/param)</option>
                   <option value="bf16">BF16 Full Precision (2.0 B/param)</option>
                 </select>
+              </div>
+            </div>
+
+            {/* Loss Objective Selector */}
+            <div>
+              <label
+                htmlFor="pref-loss-objective"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Preference Loss Objective (--loss-type)
+              </label>
+              <select
+                id="pref-loss-objective"
+                value={prefMem.resolvedLoss.id}
+                onChange={(e) => {
+                  setLossObjective(e.target.value as PreferenceLossObjective);
+                  setPrefLaunchNotice(null);
+                }}
+                className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+              >
+                {availableObjectives.map((obj) => (
+                  <option key={obj.id} value={obj.id}>
+                    {obj.label}
+                  </option>
+                ))}
+              </select>
+              <div className="mt-1.5 flex flex-col gap-0.5 text-[11px]">
+                <span className="font-mono text-blue-700 dark:text-blue-400">
+                  {prefMem.resolvedLoss.formula}
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {prefMem.resolvedLoss.guidance}
+                </span>
               </div>
             </div>
 
