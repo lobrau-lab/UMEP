@@ -1,0 +1,791 @@
+# **Designing UMEP to accommodate architectures and technologies that do not exist yet**
+
+Yes. In fact, this should be one of UMEP's foundational design requirements—not an optional feature added later.
+
+The goal should not be to build a platform that already knows how to engineer every possible model. That is impossible. The goal is to build a platform that can **discover, describe, integrate, execute, inspect, test, and manage new kinds of models without requiring its entire foundation to be rewritten.**
+
+I would give this requirement a formal name:
+
+**Open-Ended Model Engineering (OMEM):** The ability of UMEP to accommodate previously unknown model architectures, training methods, data modalities, compute backends, optimization techniques, and deployment targets through versioned contracts and replaceable capabilities.
+
+The critical distinction is:
+
+- **Universal support:** UMEP claims it can do everything. This is not realistically achievable.
+- **Universal extensibility:** UMEP has a stable core that can incorporate new capabilities without assuming what those capabilities will be. This is achievable.
+
+The second should be the design objective.
+
+## **1. Establish a stable core and an expandable perimeter**
+
+Do not make every future technology part of UMEP's core. Make the core responsible for managing capabilities, not implementing all of them.
+
+## **UMEP's open-ended architecture**
+
+**Stable platform core**
+
+Identity · permissions · jobs · artifacts · lineage · resource scheduling · validation · approvals
+
+Versioned contracts and capability negotiation
+
+**Architecture plugins**
+
+Known and newly discovered model structures
+
+**Training plugins**
+
+New optimization and learning methods
+
+**Data plugins**
+
+New modalities and dataset types
+
+**Compute plugins**
+
+New hardware and execution backends
+
+**Transformation plugins**
+
+New surgery and compression methods
+
+**Evaluation plugins**
+
+New tests, metrics and verification methods
+
+**Format plugins**
+
+New checkpoint and interchange formats
+
+**Deployment plugins**
+
+New inference and distribution targets
+
+**Execution and integration layer**
+
+Rust supervisor · Go orchestrator · Python workers · external runtimes · isolated experimental engines
+
+**Versioned artifact and evidence system**
+
+Models · datasets · configurations · checkpoints · experiments · validation results · provenance
+
+The core should not need to understand the mathematical internals of every new architecture. It should understand what an architecture declares it can do, what it requires, how it is executed, and how its results are verified.
+
+## **2. Make capabilities discoverable instead of hardcoded**
+
+This is probably the single most important architectural decision.
+
+A conventional application might contain logic like:
+
+```
+if (model.type === "transformer") {
+  runTransformerTraining();
+} else if (model.type === "diffusion") {
+  runDiffusionTraining();
+}
+```
+
+This becomes increasingly fragile as architectures multiply. Eventually, every new architecture requires changes throughout the application.
+
+Instead, UMEP should use a **capability registry**.
+
+An architecture or engine registers a description of what it supports. UMEP queries that description and builds the appropriate workflow.
+
+For example:
+
+```
+interface CapabilityDeclaration {
+  id: string;
+  version: string;
+
+  category:
+    | "architecture"
+    | "training"
+    | "tokenizer"
+    | "transformation"
+    | "evaluation"
+    | "inference"
+    | "conversion";
+
+  operations: string[];
+
+  supportedInputs: string[];
+  supportedOutputs: string[];
+
+  requirements: {
+    hardware?: string[];
+    memory?: {
+      minimumBytes?: number;
+      recommendedBytes?: number;
+    };
+    dependencies?: string[];
+  };
+
+  constraints: string[];
+  validationMethods: string[];
+}
+```
+
+An architecture could declare:
+
+```
+const exampleArchitecture: CapabilityDeclaration = {
+  id: "example.neural_architecture",
+  version: "1.0.0",
+  category: "architecture",
+  operations: [
+    "inspect",
+    "initialize",
+    "train",
+    "evaluate",
+    "export"
+  ],
+  supportedInputs: ["tensor", "sequence"],
+  supportedOutputs: ["tensor"],
+  requirements: {
+    hardware: ["cuda"],
+    memory: {
+      minimumBytes: 8_000_000_000
+    }
+  },
+  constraints: ["requires_custom_attention_backend"],
+  validationMethods: [
+    "shape_validation",
+    "forward_pass",
+    "checkpoint_roundtrip"
+  ]
+};
+```
+
+This is illustrative, not a complete architecture contract. Actual execution support must be independently declared and tested.
+
+**Important:** A capability declaration is not proof that a capability works. UMEP must distinguish between:
+
+- Declared: the plugin claims support.
+- Discovered: the plugin has been identified.
+- Installed: its dependencies are present.
+- Compatible: its requirements match the environment.
+- Verified: its tests passed.
+- Approved: it is permitted for normal use.
+- Available: it can currently execute.
+
+Never let a plugin's own declaration automatically establish its trustworthiness.
+
+## **3. Create an Architecture Discovery and Integration System**
+
+A brand-new architecture should not require the user to modify UMEP's source code.
+
+It should have an onboarding path.
+
+1. **Discovery**
+
+   UMEP detects a new architecture through an imported model, configuration, plugin, research implementation, or user-created specification.
+2. **Identification**
+
+   It determines what is known: architecture family, tensor layout, input/output structure, dependencies, checkpoint format, tokenizer requirements, and execution requirements.
+3. **Capability assessment**
+
+   UMEP determines which operations are supported, which are unknown, and which have not been tested.
+4. **Isolation**
+
+   The new implementation is installed in a restricted experimental environment, not directly into the trusted core.
+5. **Validation**
+
+   Run architecture-specific tests: initialization, forward pass, tensor shapes, checkpoint save/load, gradient behavior, and other applicable checks.
+6. **Compatibility certification**
+
+   Record the exact supported hardware, runtime, data types, operations, and version combinations.
+7. **Promotion**
+
+   Make the integration available to the appropriate users and workflows only after its evidence and approval requirements are satisfied.
+
+The system should support three outcomes:
+
+| Outcome                 | UMEP behavior                                                             |
+| ----------------------- | ------------------------------------------------------------------------- |
+| Fully supported         | Enable verified operations                                                |
+| Partially supported     | Enable only verified operations                                           |
+| Unknown or incompatible | Preserve the artifact and provide inspection or experimental support only |
+
+This prevents a newly discovered architecture from being incorrectly treated as a familiar architecture simply because its file resembles an existing model.
+
+## **4. Use multiple levels of extensibility**
+
+A plugin system alone is not enough. Different future developments require different extension mechanisms.
+
+| Extension level          | What it accommodates                              |
+| ------------------------ | ------------------------------------------------- |
+| Configuration extensions | New parameters and architecture variants          |
+| Schema extensions        | New metadata, tensor descriptions, and data types |
+| Operation extensions     | New model and training operations                 |
+| Runtime extensions       | New execution engines and frameworks              |
+| Hardware extensions      | New accelerators and compute systems              |
+| Protocol extensions      | New communication and interoperability standards  |
+| Workflow extensions      | Entirely new engineering processes                |
+| Experimental extensions  | Research implementations not ready for production |
+
+For example, a new architecture might only need a configuration extension and an architecture plugin. A fundamentally different learning system might need a new training engine, optimizer, checkpoint mechanism, dataset interface, and evaluation strategy.
+
+UMEP should not force both into the same integration path.
+
+## **5. Build an extensible artifact format**
+
+One of the biggest mistakes would be designing UMEP's internal model representation around today's popular LLM checkpoint formats.
+
+A future model may not use:
+
+- Transformer blocks.
+- Tokenizers.
+- Conventional embedding matrices.
+- Standard attention mechanisms.
+- A single monolithic weight file.
+- Static neural network graphs.
+- Conventional gradient-based training.
+
+Therefore, use a platform-level artifact manifest that can describe different kinds of models without requiring all models to share the same internal structure.
+
+For example:
+
+```
+interface ModelArtifactManifest {
+  manifestVersion: string;
+  artifactId: string;
+
+  identity: {
+    name: string;
+    version: string;
+    architectureId: string;
+    architectureVersion: string;
+  };
+
+  representation: {
+    format: string;
+    formatVersion: string;
+    files: Array<{
+      path: string;
+      sha256: string;
+      role: string;
+    }>;
+  };
+
+  components: Array<{
+    componentId: string;
+    componentType: string;
+    format: string;
+    metadata: Record<string, unknown>;
+  }>;
+
+  capabilities: string[];
+  extensions: Record<string, unknown>;
+
+  provenance: {
+    parentArtifacts: string[];
+    transformations: string[];
+    creationMethod: string;
+  };
+}
+```
+
+The important design choices are:
+
+- Unknown fields must be preservable.
+- Extensions must be namespaced.
+- File contents must be integrity-checked.
+- Architecture-specific metadata must not be discarded.
+- The manifest must not pretend that every artifact has the same components.
+- The actual weights and other binary assets remain independent of the manifest.
+
+Treat the manifest as a description of an artifact, not as a universal representation of every possible neural network.
+
+## **6. The problems you should expect—and the corrective maneuvers**
+
+These are the major failure patterns I would actively design against.
+
+1
+
+**The universal abstraction becomes too complicated**
+
+Problem: Every new architecture introduces exceptions until the core becomes a giant collection of special cases.
+
+**Corrective maneuver:** Keep the core small. Move architecture-specific behavior into independently versioned extensions. Permit custom execution paths rather than forcing everything into one abstraction.
+
+2
+
+**The platform assumes every model is an LLM**
+
+Problem: Tokenizer, embedding, context-window, and language-generation assumptions leak into unrelated systems.
+
+**Corrective maneuver:** Use modality-neutral model contracts. Make tokenizers, text generation, embeddings, and conversational interfaces optional capabilities rather than universal requirements.
+
+3
+
+**Plugins become incompatible with one another**
+
+Problem: Different plugins expect different versions of frameworks, tensor formats, dependencies, or runtime APIs.
+
+**Corrective maneuver:** Introduce semantic versioning, dependency isolation, compatibility declarations, contract tests, and explicit version negotiation.
+
+4
+
+**The plugin ecosystem becomes a security vulnerability**
+
+Problem: Third-party code can access credentials, files, networks, devices, or other workloads.
+
+**Corrective maneuver:** Use isolated workers, capability-based permissions, restricted filesystem access, resource limits, signed packages where applicable, and explicit approval for privileged operations.
+
+5
+
+**A new architecture is mistaken for an existing one**
+
+Problem: Similar configuration fields or tensor names lead to an incorrect architecture classification.
+
+**Corrective maneuver:** Use architecture fingerprints as clues, not proof. Require structural inspection, implementation identification, tensor-shape checks, and successful execution tests.
+
+6
+
+**The system cannot represent something genuinely new**
+
+Problem: A rigid schema rejects unfamiliar tensor types, graph structures, learning rules, or model components.
+
+**Corrective maneuver:** Support namespaced extensions, opaque metadata, custom component types, versioned schemas, and custom operation interfaces. Preserve information you cannot interpret.
+
+7
+
+**The compatibility matrix becomes unmanageable**
+
+Problem: The number of architecture × runtime × hardware × format combinations grows rapidly.
+
+**Corrective maneuver:** Use a capability graph. Validate specific combinations on demand and cache evidence against exact versions and hardware configurations.
+
+8
+
+**The system silently degrades functionality**
+
+Problem: A missing backend or unsupported operation triggers an unnoticed fallback or produces misleading results.
+
+**Corrective maneuver:** Return explicit unsupported, degraded, experimental, and failed states. Never report a successful operation when only a substitute or partial operation ran.
+
+9
+
+**The platform becomes dependent on one framework**
+
+Problem: A framework changes its APIs, license, release cadence, or maintenance status.
+
+**Corrective maneuver:** Define internal execution contracts and maintain multiple adapters. Keep framework-specific objects out of durable platform APIs and artifact manifests.
+
+10
+
+**Model conversion loses information**
+
+Problem: New architectures have custom operators, weight sharing, routing, quantization, or state that a target format cannot represent.
+
+**Corrective maneuver:** Make conversion loss-aware. Produce a conversion report, enumerate unsupported components, verify roundtrips, and refuse lossy conversion unless explicitly approved.
+
+11
+
+**Experimental research contaminates production**
+
+Problem: Unvalidated implementations overwrite known-good artifacts or become available as trusted workflows.
+
+**Corrective maneuver:** Separate experimental, validated, approved, and released states. Use immutable artifacts, staging, provenance, and explicit promotion.
+
+12
+
+**The platform becomes too expensive to maintain**
+
+Problem: Every new capability adds dependencies, tests, storage formats, and maintenance obligations.
+
+**Corrective maneuver:** Require capability ownership, maintenance status, support tiers, dependency budgets, and retirement policies. Keep optional integrations optional.
+
+13
+
+**The scheduler makes impossible promises**
+
+Problem: A new accelerator or training method has unknown memory, bandwidth, or compute behavior.
+
+**Corrective maneuver:** Use declared estimates as provisional. Measure actual resource consumption, enforce reservations and limits, and improve estimates from verified execution history.
+
+14
+
+**The API cannot evolve without breaking existing projects**
+
+Problem: A new schema or protocol change invalidates older artifacts, plugins, and workflows.
+
+**Corrective maneuver:** Version contracts independently, support explicit migrations, maintain backward readers where feasible, and test old artifacts against new releases.
+
+15
+
+**The system cannot reproduce research results**
+
+Problem: Dependencies, random seeds, kernels, hardware, datasets, and preprocessing change between runs.
+
+**Corrective maneuver:** Capture complete experiment provenance, environment fingerprints, dataset hashes, engine versions, seeds, configurations, and known nondeterminism.
+
+16
+
+**The platform confuses discovery with scientific validity**
+
+Problem: A new model runs successfully and is consequently treated as useful or superior.
+
+**Corrective maneuver:** Separate execution validation from scientific evaluation. Require task-specific benchmarks, baselines, statistical analysis, and independent review for performance claims.
+
+## **7. Plan for developments that cannot be predicted**
+
+There is an important distinction between accommodating a new version of an existing technology and accommodating something that changes the assumptions underlying the entire platform.
+
+Consider these hypothetical developments:
+
+| Future development                      | What UMEP needs                                         |
+| --------------------------------------- | ------------------------------------------------------- |
+| A new neural architecture               | Architecture descriptor and execution adapter           |
+| A new learning algorithm                | Training engine and learning-rule interface             |
+| A model without conventional weights    | New artifact representation and persistence adapter     |
+| A new sensory modality                  | Data, preprocessing, model, and evaluation extensions   |
+| A new accelerator                       | Hardware discovery and compute backend                  |
+| A new distributed training technique    | Execution and scheduling extension                      |
+| A self-modifying model                  | Controlled state-transition and provenance system       |
+| A model that learns continuously        | Persistent learning-state and rollback mechanisms       |
+| A non-neural learning system            | A more general model and experiment abstraction         |
+| An entirely new paradigm of computation | Potentially a new execution domain, not merely a plugin |
+
+The last two examples matter. Do not define UMEP as exclusively a neural-network factory. Define its central concepts broadly enough to support computational models and learning systems that may not fit today's definition of an LLM.
+
+I would introduce a parent abstraction called an **Engineering Subject**:
+
+```
+interface EngineeringSubject {
+  id: string;
+  kind: string;
+  schemaVersion: string;
+
+  identity: Record<string, unknown>;
+  representation: Record<string, unknown>;
+
+  capabilities: string[];
+  requirements: Record<string, unknown>;
+  extensions: Record<string, unknown>;
+}
+```
+
+A neural network, diffusion model, learned world model, custom computational graph, or entirely new research system could be an Engineering Subject.
+
+This does not mean every subject can use every UMEP operation. It means UMEP can register and manage something without pretending to understand it.
+
+## **8. Introduce a formal unknown-capability protocol**
+
+This is a particularly valuable addition.
+
+When UMEP encounters something it cannot interpret, it should not immediately reject it or attempt to force it into an existing format.
+
+It should enter an explicit state.
+
+## **Unknown Capability Protocol**
+
+1. **UNKNOWN**
+
+   The system has encountered an unfamiliar artifact, operation, format, or architecture.
+2. **PRESERVED**
+
+   Original files, metadata, hashes, and provenance are retained without destructive modification.
+3. **INSPECTED**
+
+   Known structural properties are extracted. Unrecognized fields remain intact.
+4. **RESEARCHED**
+
+   An integration proposal and compatibility requirements are prepared.
+5. **EXPERIMENTAL**
+
+   An isolated adapter or prototype can be tested.
+6. **VALIDATED**
+
+   Required compatibility, integrity, and execution tests have passed.
+7. **APPROVED**
+
+   The integration has received the required authorization.
+8. **AVAILABLE**
+
+   Verified capabilities can be used in normal workflows.
+
+At any stage, the integration may be rejected, blocked, deprecated, or withdrawn. Its original artifacts and evidence should remain available for audit.
+
+This gives UMEP a way to encounter the future without either breaking itself or pretending to know what it has discovered.
+
+## **9. Make the plugin SDK capable of evolving**
+
+A plugin SDK should not just provide functions. It should define the complete relationship between an extension and UMEP.
+
+Every plugin should declare:
+
+- Unique identity and publisher.
+- Plugin and contract versions.
+- Supported operations.
+- Input and output schemas.
+- Required permissions.
+- Hardware and software requirements.
+- Dependencies and their versions.
+- Resource estimates.
+- Cancellation behavior.
+- Checkpoint and recovery behavior.
+- Error classifications.
+- Validation procedures.
+- Artifact formats and compatibility.
+- Security and trust information.
+- Maintenance and deprecation status.
+
+I would also separate plugin types:
+
+| Plugin type | Responsibility                                  |
+| ----------- | ----------------------------------------------- |
+| Descriptor  | Explains an architecture or artifact            |
+| Inspector   | Reads and analyzes model structures             |
+| Engine      | Executes training, inference, or transformation |
+| Adapter     | Connects external frameworks and runtimes       |
+| Validator   | Verifies correctness and compatibility          |
+| Workflow    | Combines multiple capabilities                  |
+| Provider    | Exposes hardware, storage, or external services |
+
+A plugin should be able to implement one role without implementing the entire platform.
+
+**One additional requirement:** Plugins must not be able to redefine core trust rules, bypass artifact integrity checks, or approve their own production release.
+
+## **10. Use a capability graph instead of an enormous compatibility matrix**
+
+A compatibility matrix is useful, but it becomes unwieldy as technologies multiply.
+
+Imagine UMEP eventually supporting:
+
+- 50 architectures
+- 20 training engines
+- 15 hardware backends
+- 12 checkpoint formats
+- 30 optimization techniques
+- 10 inference runtimes
+
+The number of potential combinations becomes enormous.
+
+Instead, model compatibility as a graph.
+
+## **Example capability graph**
+
+**Architecture**
+
+Example neural model
+
+**Training engine**
+
+PyTorch adapter
+
+**Hardware**
+
+CUDA backend
+
+**Artifact format**
+
+Safetensors
+
+**Verified compatibility relationship**
+
+Exact versions · supported operations · test evidence · limitations
+
+Verified combination
+
+Each relationship should record:
+
+```
+interface CompatibilityEvidence {
+  sourceCapability: string;
+  targetCapability: string;
+
+  sourceVersion: string;
+  targetVersion: string;
+
+  supportedOperations: string[];
+  unsupportedOperations: string[];
+
+  environmentFingerprint: string;
+  testSuiteVersion: string;
+
+  result: "passed" | "partial" | "failed" | "unknown";
+
+  evidenceArtifacts: string[];
+  verifiedAt: string;
+}
+```
+
+This means UMEP does not need to certify every possible combination in advance. It can validate combinations when needed and preserve the evidence.
+
+## **11. Build for controlled change, not permanent stability**
+
+A platform designed for the future must be capable of changing itself without losing its history.
+
+I recommend these policies:
+
+| Policy                    | Requirement                                                        |
+| ------------------------- | ------------------------------------------------------------------ |
+| Contract versioning       | Every public interface has a version                               |
+| Schema evolution          | Unknown fields are preserved where possible                        |
+| Migration support         | Old projects and artifacts remain readable                         |
+| Immutable artifacts       | Existing model versions are never silently overwritten             |
+| Plugin isolation          | New integrations cannot destabilize the core                       |
+| Feature flags             | Experimental capabilities can be selectively enabled               |
+| Deprecation policy        | Retiring a feature does not erase its historical artifacts         |
+| Rollback                  | Failed upgrades can return to a known-good version                 |
+| Evidence retention        | Validation results remain associated with the exact implementation |
+| Compatibility negotiation | Components establish mutual support before execution               |
+
+One particularly important detail: **version the contracts independently from the application.**
+
+For example:
+
+- UMEP application: `1.0.0`
+- Architecture descriptor contract: `2.0.0`
+- Training engine contract: `1.3.0`
+- Artifact manifest: `1.1.0`
+- Plugin SDK: `2.2.0`
+
+An application update should not automatically require every plugin to be rewritten.
+
+## **12. Corrective design decisions I would establish now**
+
+These are the architectural rules I would make difficult to violate.
+
+1. No architecture-specific assumptions in the central job scheduler.
+2. No requirement that every model has a tokenizer.
+3. No requirement that every model has conventional weights.
+4. No assumption that all training uses backpropagation.
+5. No assumption that every model can be converted to every format.
+6. No assumption that every operation supports every hardware backend.
+7. No third-party plugin executes inside the trusted core process.
+8. No unknown metadata is silently discarded.
+9. No unverified capability is represented as verified.
+10. No experimental artifact automatically becomes production-ready.
+11. No plugin can independently authorize its own release.
+12. No application upgrade silently destroys old projects or artifacts.
+13. No model operation runs without resource and permission checks.
+14. No compatibility claim without evidence tied to specific versions.
+15. No permanent dependence on a single ML framework, hardware vendor, or model ecosystem.
+
+## **13. How I would incorporate this into the actual UMEP build**
+
+I would make extensibility a first-phase requirement, rather than postponing it until the platform becomes large.
+
+## **Open-ended engineering roadmap**
+
+1. **Phase 0 — Extensibility foundation**
+
+   Required before feature expansion
+   - Core capability registry.
+   - Versioned contract system.
+   - Engineering Subject abstraction.
+   - Extensible artifact manifest.
+   - Plugin identity and lifecycle.
+   - Unknown-capability protocol.
+   - Permission and trust boundaries.
+2. **Phase 1 — Initial working integrations**
+   - Transformer architecture support.
+   - PyTorch and MLX integration.
+   - Tokenizer and dataset engineering.
+   - Training and fine-tuning engines.
+   - Safetensors artifact handling.
+   - CUDA and Apple Silicon backends.
+   - Capability compatibility evidence.
+3. **Phase 2 — Generalization**
+   - Diffusion and vision architectures.
+   - Audio and multimodal architectures.
+   - Custom tensor and graph representations.
+   - Additional optimizers and training methods.
+   - Distributed execution.
+   - Additional inference and conversion runtimes.
+4. **Phase 3 — Research integration**
+   - Experimental architecture laboratory.
+   - Custom learning algorithms.
+   - Architecture discovery tools.
+   - Automated integration scaffolding.
+   - Research reproduction and validation.
+   - Experimental capability marketplace.
+5. **Phase 4 — Open-ended platform**
+   - Third-party SDK and extension ecosystem.
+   - External compute providers.
+   - New hardware and execution paradigms.
+   - Cross-platform experiment orchestration.
+   - Long-term compatibility and migration system.
+   - New engineering domains beyond conventional neural networks.
+
+### **14. Acceptance tests for future-proofing**
+
+I would not consider the extensibility architecture complete until it passes these tests:
+
+| Test                                | Required result                                               |
+| ----------------------------------- | ------------------------------------------------------------- |
+| Introduce an unknown architecture   | Core remains operational                                      |
+| Import an unfamiliar artifact       | Original data remains intact                                  |
+| Register a new plugin               | No core source modification required                          |
+| Introduce a new operation           | Existing plugins continue working                             |
+| Load an older artifact              | Supported compatibility or explicit migration                 |
+| Install an incompatible plugin      | Installation is blocked or isolated                           |
+| Crash an experimental worker        | Core services and other jobs survive                          |
+| Remove an optional backend          | Unrelated capabilities remain functional                      |
+| Introduce an unknown metadata field | Field is preserved                                            |
+| Attempt an unsupported conversion   | Clear refusal and explanation                                 |
+| Upgrade a plugin contract           | Compatibility is negotiated                                   |
+| Revoke a plugin                     | Its execution is prevented without erasing historical records |
+| Execute a partially supported model | Only verified operations are available                        |
+
+One especially important test: build a deliberately unfamiliar toy architecture that UMEP has never seen. Register it using the plugin SDK, inspect it, initialize it, execute a forward pass, save it, reload it, and evaluate it. None of those steps should require changing the platform core.
+
+## **15. The architectural decision I recommend**
+
+UMEP should have three distinct engineering responsibilities:
+
+# **UMEP Core**
+
+**Manages engineering.**
+
+Identity, architecture discovery, capabilities, datasets, workflows, training jobs, transformations, experiments, artifacts, validation, permissions, and lifecycle.
+
+# **UMEP Extensions**
+
+**Provide engineering capabilities.**
+
+Architectures, engines, optimizers, formats, hardware backends, modalities, evaluators, and research implementations.
+
+# **UMEP Research Laboratory**
+
+**Explores what does not exist in the supported ecosystem yet.**
+
+Unknown architectures, experimental learning methods, novel representations, prototypes, and custom execution paradigms.
+
+There is also an important boundary with your existing systems:
+
+- **UMEP** creates, modifies, engineers, and validates models.
+- **EVR-universe** loads and executes models for inference.
+- **Nova-Claw** uses models and coordinates agent capabilities.
+- **StarNet / SovereignGrid** coordinates distributed workloads and resources.
+
+They should communicate through stable contracts rather than becoming one giant application with overlapping responsibilities.
+
+## **Final principle: build a platform that can learn about new engineering, not one that claims to know all engineering**
+
+The biggest mistake would be attempting to anticipate every future architecture and hardcode support for it today.
+
+Instead, anticipate the *categories of change*:
+
+- New representations.
+- New computation methods.
+- New learning methods.
+- New hardware.
+- New data modalities.
+- New model behaviors.
+- New formats.
+- New protocols.
+- New scientific discoveries.
+
+Then give each category a controlled way to enter the system.
+
+**My recommendation is to add a new mandatory document to the UMEP Engineering Documentation Pack:**
+
+**Document 13 — Open-Ended Architecture, Extensibility & Future Compatibility Specification.**
+
+It should govern the capability registry, plugin SDK, unknown-capability protocol, artifact extensibility, API evolution, compatibility graph, experimental isolation, and future integration acceptance tests.
+
+That document should be treated as a foundational constraint on all 24 UMEP divisions—not a separate feature.
+
+This is how I would prevent UMEP from becoming obsolete simply because somebody discovers a better way to build a model.

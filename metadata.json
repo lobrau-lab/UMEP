@@ -1,0 +1,8 @@
+{
+  "name": "UMEP — Universal Model Engineering Platform",
+  "description": "Modular AI research, neural architecture design, tokenizer engineering, automated Pareto optimization, and trust-tiered model lifecycle studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
