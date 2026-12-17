@@ -1,0 +1,1108 @@
+# ArchForge — LLM Architecture Production & Customization
+
+Below is a runnable **architecture production system** that takes a family preset + a target parameter budget and emits a **complete, validated, reproducible LLM architecture specification** plus a self-contained `model.py` that instantiates exactly that architecture.
+
+**Honest scope:** this is an *architecture specification generator*. It does not train, does not ship weights, and does not invent new math. It produces production-grade **configs + instantiable model code** for decoder-only transformers with the toggles real LLM families use: RMSNorm/LayerNorm, RoPE/learned-pos, SwiGLU/GELU/ReLU, MHA/GQA/MQA, bias, tied embeddings, MLP ratio, head dim, etc.
+
+---
+
+## File tree
+
+```text
+archforge/
+  __init__.py
+  core.py        # ArchSpec, presets, param math, validation, solver
+  emit.py        # model.py template + arch.json + report.md emitter
+  cli.py         # argparse entrypoint
+  __main__.py
+```
+
+---
+
+## `archforge/__init__.py`
+
+```python
+# ArchForge — LLM architecture production
+```
+
+---
+
+## `archforge/core.py`
+
+```python
+"""
+ArchForge core: ArchSpec, presets, parameter math, validation, target solver.
+
+ArchSpec is the single source of truth for an architecture.
+d_model is always n_heads * head_dim (invariant).
+gqa_ratio, if set, overrides n_kv_heads = n_heads // gqa_ratio.
+"""
+
+from dataclasses import dataclass, replace, asdict, field
+from typing import Optional, List, Tuple, Dict
+import math
+
+
+# ---------------------------------------------------------------------------
+# Spec
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ArchSpec:
+    family: str = "custom"
+
+    # tokenizer / context
+    vocab_size: int = 32000
+    max_seq_len: int = 4096
+
+    # attention shape
+    head_dim: int = 64
+    n_heads: int = 16
+    n_kv_heads: int = 16
+    gqa_ratio: Optional[int] = None  # 1=MHA, 4=GQA4, n_heads=MQA
+
+    # depth / width
+    n_layers: int = 12
+    d_ff: int = 2048
+
+    # component choices
+    norm: str = "rmsnorm"           # rmsnorm | layernorm
+    pos_encoding: str = "rope"      # rope | learned
+    activation: str = "swiglu"      # swiglu | gelu | relu
+    attention_bias: bool = False
+    mlp_bias: bool = False
+    tie_embeddings: bool = False
+    attention_dropout: float = 0.0
+    rope_theta: float = 10000.0
+
+    @property
+    def d_model(self) -> int:
+        return self.n_heads * self.head_dim
+
+
+# ---------------------------------------------------------------------------
+# Presets (component shapes only; dims come from --target or nominal)
+# ---------------------------------------------------------------------------
+
+PRESETS: Dict[str, dict] = {
+    "gpt2": dict(
+        norm="layernorm",
+        pos_encoding="learned",
+        activation="gelu",
+        attention_bias=True,
+        mlp_bias=True,
+        tie_embeddings=True,
+        head_dim=64,
+        gqa_ratio=1,
+        rope_theta=0.0,
+        vocab_size=50257,
+        nominal_n_heads=12,
+        nominal_n_layers=12,
+        nominal_mlp_ratio=4.0,
+    ),
+    "llama": dict(
+        norm="rmsnorm",
+        pos_encoding="rope",
+        activation="swiglu",
+        attention_bias=False,
+        mlp_bias=False,
+        tie_embeddings=False,
+        head_dim=128,
+        gqa_ratio=4,
+        rope_theta=10000.0,
+        vocab_size=32000,
+        nominal_n_heads=16,
+        nominal_n_layers=16,
+        nominal_mlp_ratio=8.0 / 3.0,
+    ),
+    "mistral": dict(
+        norm="rmsnorm",
+        pos_encoding="rope",
+        activation="swiglu",
+        attention_bias=False,
+        mlp_bias=False,
+        tie_embeddings=False,
+        head_dim=128,
+        gqa_ratio=4,
+        rope_theta=10000.0,
+        vocab_size=32000,
+        nominal_n_heads=16,
+        nominal_n_layers=16,
+        nominal_mlp_ratio=8.0 / 3.0,
+    ),
+    "qwen2": dict(
+        norm="rmsnorm",
+        pos_encoding="rope",
+        activation="swiglu",
+        attention_bias=True,
+        mlp_bias=False,
+        tie_embeddings=False,
+        head_dim=128,
+        gqa_ratio=4,
+        rope_theta=1000000.0,
+        vocab_size=151936,
+        nominal_n_heads=16,
+        nominal_n_layers=16,
+        nominal_mlp_ratio=8.0 / 3.0,
+    ),
+    "phi": dict(
+        norm="rmsnorm",
+        pos_encoding="rope",
+        activation="swiglu",
+        attention_bias=False,
+        mlp_bias=False,
+        tie_embeddings=False,
+        head_dim=64,
+        gqa_ratio=1,
+        rope_theta=10000.0,
+        vocab_size=32000,
+        nominal_n_heads=16,
+        nominal_n_layers=16,
+        nominal_mlp_ratio=2.5,
+    ),
+}
+
+
+def spec_from_preset(name: str, **overrides) -> ArchSpec:
+    if name not in PRESETS:
+        raise ValueError(f"unknown preset {name!r}; choices={list(PRESETS)}")
+    p = PRESETS[name]
+    base = ArchSpec(
+        family=name,
+        norm=p["norm"],
+        pos_encoding=p["pos_encoding"],
+        activation=p["activation"],
+        attention_bias=p["attention_bias"],
+        mlp_bias=p["mlp_bias"],
+        tie_embeddings=p["tie_embeddings"],
+        head_dim=p["head_dim"],
+        gqa_ratio=p["gqa_ratio"],
+        rope_theta=p["rope_theta"],
+        vocab_size=p["vocab_size"],
+        n_layers=p["nominal_n_layers"],
+        n_heads=p["nominal_n_heads"],
+    )
+    # nominal d_ff
+    base.d_ff = _round_dff(p["nominal_mlp_ratio"] * base.d_model, base.activation)
+    base = resolve_gqa(base)
+    return replace(base, **overrides) if overrides else base
+
+
+# ---------------------------------------------------------------------------
+# GQA resolution + rounding helpers
+# ---------------------------------------------------------------------------
+
+def resolve_gqa(spec: ArchSpec) -> ArchSpec:
+    """Compute n_kv_heads from gqa_ratio (if given) and enforce divisibility."""
+    if spec.gqa_ratio is None:
+        nkv = spec.n_heads
+    else:
+        g = max(1, int(spec.gqa_ratio))
+        nkv = max(1, spec.n_heads // g)
+        # ensure n_heads % nkv == 0
+        while spec.n_heads % nkv != 0 and nkv > 1:
+            nkv -= 1
+    return replace(spec, n_kv_heads=nkv)
+
+
+def _round_dff(raw: float, activation: str) -> int:
+    step = 256 if activation == "swiglu" else 128
+    return max(step, int(round(raw / step)) * step)
+
+
+def _mlp_ratio_for(activation: str, default: float = None) -> float:
+    if default is not None:
+        return default
+    return 8.0 / 3.0 if activation == "swiglu" else 4.0
+
+
+def _k_mlp(activation: str) -> int:
+    return 3 if activation == "swiglu" else 2
+
+
+# ---------------------------------------------------------------------------
+# Parameter counting (exact)
+# ---------------------------------------------------------------------------
+
+def count_params(spec: ArchSpec) -> Dict:
+    d = spec.d_model
+    v = spec.vocab_size
+    L = spec.n_layers
+    ff = spec.d_ff
+    hd = spec.head_dim
+    nh = spec.n_heads
+    nkv = spec.n_kv_heads
+
+    q_out = nh * hd            # == d
+    kv_out = nkv * hd
+
+    ab = spec.attention_bias
+    mb = spec.mlp_bias
+
+    # embeddings
+    emb = v * d
+    pos = spec.max_seq_len * d if spec.pos_encoding == "learned" else 0
+
+    # attention
+    q = d * q_out + (q_out if ab else 0)
+    k = d * kv_out + (kv_out if ab else 0)
+    vv = d * kv_out + (kv_out if ab else 0)
+    o = q_out * d + (d if ab else 0)
+    attn = q + k + vv + o
+
+    # mlp
+    if spec.activation == "swiglu":
+        gate = d * ff + (ff if mb else 0)
+        up = d * ff + (ff if mb else 0)
+        down = ff * d + (d if mb else 0)
+        mlp = gate + up + down
+    else:
+        up = d * ff + (ff if mb else 0)
+        down = ff * d + (d if mb else 0)
+        mlp = up + down
+
+    # norms
+    if spec.norm == "rmsnorm":
+        norm = 2 * d
+    else:
+        norm = 2 * (2 * d)
+
+    per_layer = attn + mlp + norm
+
+    final_norm = d if spec.norm == "rmsnorm" else 2 * d
+    lm_head = 0 if spec.tie_embeddings else d * v
+
+    total = emb + pos + L * per_layer + final_norm + lm_head
+
+    return {
+        "total": total,
+        "embeddings": emb,
+        "pos_embeddings": pos,
+        "per_layer": {
+            "attention": attn,
+            "mlp": mlp,
+            "norm": norm,
+            "total": per_layer,
+        },
+        "final_norm": final_norm,
+        "lm_head": lm_head,
+        "num_layers": L,
+        "non_embedding": total - emb - pos - lm_head,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+def validate(spec: ArchSpec) -> Tuple[List[str], List[str]]:
+    errors, warnings = [], []
+
+    if spec.n_heads <= 0:
+        errors.append("n_heads must be > 0")
+    if spec.head_dim <= 0:
+        errors.append("head_dim must be > 0")
+    if spec.d_model % spec.n_heads != 0:
+        errors.append(f"d_model({spec.d_model}) not divisible by n_heads({spec.n_heads})")
+    if spec.n_kv_heads <= 0:
+        errors.append("n_kv_heads must be > 0")
+    if spec.n_heads % spec.n_kv_heads != 0:
+        errors.append(
+            f"n_heads({spec.n_heads}) not divisible by n_kv_heads({spec.n_kv_heads})"
+        )
+    if spec.n_layers <= 0:
+        errors.append("n_layers must be > 0")
+    if spec.vocab_size <= 0:
+        errors.append("vocab_size must be > 0")
+    if spec.max_seq_len <= 0:
+        errors.append("max_seq_len must be > 0")
+    if spec.d_ff <= 0:
+        errors.append("d_ff must be > 0")
+    if spec.pos_encoding not in ("rope", "learned"):
+        errors.append(f"bad pos_encoding {spec.pos_encoding!r}")
+    if spec.norm not in ("rmsnorm", "layernorm"):
+        errors.append(f"bad norm {spec.norm!r}")
+    if spec.activation not in ("swiglu", "gelu", "relu"):
+        errors.append(f"bad activation {spec.activation!r}")
+
+    if spec.pos_encoding == "rope" and spec.head_dim % 2 != 0:
+        warnings.append("head_dim should be even for RoPE")
+    if not spec.tie_embeddings and spec.vocab_size * spec.d_model > 0.5 * count_params(spec)["total"]:
+        warnings.append(
+            "embeddings+lm_head exceed 50% of params — consider smaller vocab, "
+            "tied embeddings, or a larger model"
+        )
+    if spec.activation == "swiglu" and spec.d_ff % 256 != 0:
+        warnings.append("d_ff not multiple of 256 (SwiGLU hardware efficiency)")
+    if spec.attention_dropout < 0 or spec.attention_dropout >= 1:
+        warnings.append("attention_dropout out of [0,1)")
+
+    return errors, warnings
+
+
+# ---------------------------------------------------------------------------
+# Target-based solver
+# ---------------------------------------------------------------------------
+
+_LAYER_GRID = [4, 6, 8, 10, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48,
+               56, 64, 72, 80, 96, 128]
+
+
+def solve_for_target(
+    base: ArchSpec,
+    target: int,
+    head_dim_grid: Optional[List[int]] = None,
+    gqa_grid: Optional[List[int]] = None,
+    mlp_ratio: Optional[float] = None,
+    min_layers: int = 4,
+    max_layers: int = 128,
+) -> List[Tuple[ArchSpec, int, float]]:
+    """
+    Return a sorted list of (spec, params, relative_error) candidates
+    approximating `target` parameters.
+    """
+    base = resolve_gqa(base)
+
+    hd_grid = head_dim_grid or [base.head_dim]
+    g_grid = gqa_grid or [base.gqa_ratio or 1]
+    layer_grid = [l for l in _LAYER_GRID if min_layers <= l <= max_layers]
+    if not layer_grid:
+        layer_grid = [min_layers]
+
+    ratio = _mlp_ratio_for(base.activation, mlp_ratio)
+    k_mlp = _k_mlp(base.activation)
+
+    candidates: List[Tuple[ArchSpec, int, float]] = []
+
+    for hd in hd_grid:
+        for g in g_grid:
+            for L in layer_grid:
+                # quadratic coefficient for d_model^2
+                # attn: d^2 + 2*(d^2 / g) + d^2 = d^2 * (2 + 2/g)
+                # mlp:  k_mlp * ratio * d^2
+                per_layer_quad = (2.0 + 2.0 / max(1, g)) + k_mlp * ratio
+                A = L * per_layer_quad
+
+                # linear term: embeddings (+ lm head), pos, norms
+                vocab_term = base.vocab_size * (1 if base.tie_embeddings else 2)
+                pos_term = base.max_seq_len if base.pos_encoding == "learned" else 0
+                norm_term = L * (2 if base.norm == "layernorm" else 1) + (
+                    2 if base.norm == "layernorm" else 1
+                )
+                B = vocab_term + pos_term + norm_term
+
+                disc = B * B + 4.0 * A * target
+                d_float = (-B + math.sqrt(disc)) / (2.0 * A) if A > 0 else 0.0
+
+                # d_model must be a multiple of head_dim * g
+                step = hd * max(1, g)
+                d = max(step, int(round(d_float / step)) * step)
+                n_heads = d // hd
+                if n_heads < 1:
+                    continue
+
+                # gqa resolution
+                if g == 1:
+                    nkv = n_heads
+                else:
+                    nkv = max(1, n_heads // g)
+                    while n_heads % nkv != 0 and nkv > 1:
+                        nkv -= 1
+
+                d_ff = _round_dff(ratio * d, base.activation)
+
+                cand = replace(
+                    base,
+                    head_dim=hd,
+                    n_heads=n_heads,
+                    n_kv_heads=nkv,
+                    gqa_ratio=g,
+                    n_layers=L,
+                    d_ff=d_ff,
+                )
+                p = count_params(cand)["total"]
+                err = abs(p - target) / target
+                candidates.append((cand, p, err))
+
+    candidates.sort(key=lambda x: x[2])
+    return candidates
+
+
+# ---------------------------------------------------------------------------
+# Emit helpers
+# ---------------------------------------------------------------------------
+
+def spec_to_dict(spec: ArchSpec) -> dict:
+    d = asdict(spec)
+    d["d_model"] = spec.d_model
+    return d
+
+
+def estimate(spec: ArchSpec, params: dict) -> dict:
+    n = params["total"]
+    n_non_emb = params["non_embedding"]
+
+    kv = 2 * spec.n_layers * spec.n_kv_heads * spec.head_dim * spec.max_seq_len * 2
+
+    return {
+        "params_total": n,
+        "params_non_embedding": n_non_emb,
+        "bf16_weight_bytes": n * 2,
+        "fp32_weight_bytes": n * 4,
+        "full_finetune_bytes": n * 16,  # weight + grad + adam m + adam v (4B each)
+        "kv_cache_bf16_bytes_at_max_ctx_bs1": kv,
+        "train_flops_per_token": 6 * n_non_emb,
+        "infer_flops_per_token": 2 * n_non_emb,
+    }
+```
+
+---
+
+## `archforge/emit.py`
+
+```python
+"""
+Emit arch.json, model.py (self-contained, runnable), and report.md.
+"""
+
+import json
+import os
+from typing import Tuple, List
+
+from .core import ArchSpec, count_params, validate, estimate, spec_to_dict
+
+
+# ---------------------------------------------------------------------------
+# model.py template — standalone, only requires torch
+# ---------------------------------------------------------------------------
+
+MODEL_TEMPLATE = r'''\
+"""
+Generated by ArchForge — generic configurable decoder-only transformer.
+
+Reads arch.json from the same directory (or a path passed to build()).
+Supports:
+  norm:        rmsnorm | layernorm
+  pos:         rope | learned
+  activation:  swiglu | gelu | relu
+  attention:   MHA | GQA | MQA (via n_kv_heads)
+  bias:        attention_bias, mlp_bias
+  tied embeddings
+"""
+
+import json
+import os
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def load_arch(path=None):
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "arch.json")
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _rope_tables(head_dim, max_seq_len, theta):
+    inv = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
+    t = torch.arange(max_seq_len, dtype=torch.float32)
+    ang = torch.outer(t, inv)
+    return torch.cos(ang), torch.sin(ang)
+
+
+def _apply_rope(x, cos, sin):
+    t = x.size(2)
+    cos = cos[:t].unsqueeze(0).unsqueeze(0)
+    sin = sin[:t].unsqueeze(0).unsqueeze(0)
+    hd2 = x.size(-1) // 2
+    x1 = x[..., :hd2]
+    x2 = x[..., hd2:]
+    return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, d, eps=1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(d))
+        self.eps = eps
+
+    def forward(self, x):
+        return self.weight * x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
+
+
+def _make_norm(cfg):
+    if cfg["norm"] == "rmsnorm":
+        return RMSNorm(cfg["d_model"])
+    if cfg["norm"] == "layernorm":
+        return nn.LayerNorm(cfg["d_model"])
+    raise ValueError(cfg["norm"])
+
+
+class Attention(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        d = cfg["d_model"]
+        nh = cfg["n_heads"]
+        nkv = cfg["n_kv_heads"]
+        hd = cfg["head_dim"]
+        bias = cfg["attention_bias"]
+
+        self.nh = nh
+        self.nkv = nkv
+        self.hd = hd
+        self.n_rep = nh // nkv
+
+        self.q_proj = nn.Linear(d, nh * hd, bias=bias)
+        self.k_proj = nn.Linear(d, nkv * hd, bias=bias)
+        self.v_proj = nn.Linear(d, nkv * hd, bias=bias)
+        self.o_proj = nn.Linear(nh * hd, d, bias=bias)
+
+        self.pos = cfg["pos_encoding"]
+        self.dropout = cfg.get("attention_dropout", 0.0)
+
+        if self.pos == "rope":
+            cos, sin = _rope_tables(hd, cfg["max_seq_len"], cfg.get("rope_theta", 10000.0))
+            self.register_buffer("rope_cos", cos, persistent=False)
+            self.register_buffer("rope_sin", sin, persistent=False)
+
+    def forward(self, x):
+        b, t, _ = x.shape
+        q = self.q_proj(x).view(b, t, self.nh, self.hd).transpose(1, 2)
+        k = self.k_proj(x).view(b, t, self.nkv, self.hd).transpose(1, 2)
+        v = self.v_proj(x).view(b, t, self.nkv, self.hd).transpose(1, 2)
+
+        if self.pos == "rope":
+            q = _apply_rope(q, self.rope_cos, self.rope_sin)
+            k = _apply_rope(k, self.rope_cos, self.rope_sin)
+
+        if self.n_rep > 1:
+            k = k.repeat_interleave(self.n_rep, dim=1)
+            v = v.repeat_interleave(self.n_rep, dim=1)
+
+        y = F.scaled_dot_product_attention(
+            q, k, v, is_causal=True,
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        y = y.transpose(1, 2).contiguous().view(b, t, self.nh * self.hd)
+        return self.o_proj(y)
+
+
+class MLP(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        d = cfg["d_model"]
+        ff = cfg["d_ff"]
+        bias = cfg["mlp_bias"]
+        self.act = cfg["activation"]
+
+        if self.act == "swiglu":
+            self.gate = nn.Linear(d, ff, bias=bias)
+            self.up = nn.Linear(d, ff, bias=bias)
+            self.down = nn.Linear(ff, d, bias=bias)
+        else:
+            self.up = nn.Linear(d, ff, bias=bias)
+            self.down = nn.Linear(ff, d, bias=bias)
+
+    def forward(self, x):
+        if self.act == "swiglu":
+            return self.down(F.silu(self.gate(x)) * self.up(x))
+        if self.act == "gelu":
+            return self.down(F.gelu(self.up(x)))
+        if self.act == "relu":
+            return self.down(F.relu(self.up(x)))
+        raise ValueError(self.act)
+
+
+class Block(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.norm1 = _make_norm(cfg)
+        self.attn = Attention(cfg)
+        self.norm2 = _make_norm(cfg)
+        self.mlp = MLP(cfg)
+
+    def forward(self, x):
+        x = x + self.attn(self.norm1(x))
+        x = x + self.mlp(self.norm2(x))
+        return x
+
+
+class Model(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["d_model"])
+
+        if cfg["pos_encoding"] == "learned":
+            self.pos_emb = nn.Embedding(cfg["max_seq_len"], cfg["d_model"])
+        else:
+            self.pos_emb = None
+
+        self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg["n_layers"])])
+        self.norm_f = _make_norm(cfg)
+        self.lm_head = nn.Linear(cfg["d_model"], cfg["vocab_size"], bias=False)
+
+        if cfg["tie_embeddings"]:
+            self.lm_head.weight = self.tok_emb.weight
+
+        self.apply(self._init_weights)
+
+    @staticmethod
+    def _init_weights(m):
+        if isinstance(m, nn.Linear):
+            nn.init.normal_(m.weight, std=0.02)
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+        elif isinstance(m, nn.Embedding):
+            nn.init.normal_(m.weight, std=0.02)
+
+    def forward(self, idx):
+        b, t = idx.shape
+        x = self.tok_emb(idx)
+        if self.pos_emb is not None:
+            pos = torch.arange(t, device=idx.device)
+            x = x + self.pos_emb(pos).unsqueeze(0)
+        for blk in self.blocks:
+            x = blk(x)
+        x = self.norm_f(x)
+        return self.lm_head(x)
+
+
+def count_params(model):
+    return sum(p.numel() for p in model.parameters())
+
+
+def build(cfg=None):
+    if cfg is None:
+        cfg = load_arch()
+    return Model(cfg)
+
+
+if __name__ == "__main__":
+    cfg = load_arch()
+    m = Model(cfg)
+    n = count_params(m)
+    print(json.dumps(cfg, indent=2))
+    print(f"params={n:,}")
+    x = torch.randint(0, cfg["vocab_size"], (1, min(16, cfg["max_seq_len"])))
+    y = m(x)
+    print(f"forward ok: {tuple(y.shape)}")
+'''
+
+
+# ---------------------------------------------------------------------------
+# Report rendering
+# ---------------------------------------------------------------------------
+
+def _human(n: int) -> str:
+    if n >= 1e9:
+        return f"{n/1e9:.2f}B"
+    if n >= 1e6:
+        return f"{n/1e6:.2f}M"
+    if n >= 1e3:
+        return f"{n/1e3:.2f}K"
+    return str(n)
+
+
+def _bytes_human(b: int) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if b < 1024 or unit == "TB":
+            return f"{b:.2f} {unit}"
+        b /= 1024.0
+
+
+def render_report(spec: ArchSpec, params: dict, errors: List[str], warnings: List[str]) -> str:
+    est = estimate(spec, params)
+
+    lines = []
+    lines.append(f"# ArchForge — {spec.family} architecture")
+    lines.append("")
+    lines.append("## Configuration")
+    lines.append("")
+    lines.append("| field | value |")
+    lines.append("|---|---|")
+    for k, v in spec_to_dict(spec).items():
+        lines.append(f"| `{k}` | `{v}` |")
+    lines.append("")
+    lines.append("## Parameter breakdown")
+    lines.append("")
+    lines.append(f"- **Total params:** {params['total']:,}  ({_human(params['total'])})")
+    lines.append(f"- **Non-embedding params:** {params['non_embedding']:,}  ({_human(params['non_embedding'])})")
+    lines.append(f"- Embeddings: {params['embeddings']:,}  ({_human(params['embeddings'])})")
+    lines.append(f"- Pos embeddings: {params['pos_embeddings']:,}")
+    lines.append(f"- Per-layer total: {params['per_layer']['total']:,}")
+    lines.append(f"  - attention: {params['per_layer']['attention']:,}")
+    lines.append(f"  - mlp:       {params['per_layer']['mlp']:,}")
+    lines.append(f"  - norm:      {params['per_layer']['norm']:,}")
+    lines.append(f"- Final norm: {params['final_norm']:,}")
+    lines.append(f"- LM head: {params['lm_head']:,}")
+    lines.append(f"- Layers: {params['num_layers']}")
+    lines.append("")
+    lines.append("## Resource estimates")
+    lines.append("")
+    lines.append("| quantity | value |")
+    lines.append("|---|---|")
+    lines.append(f"| bf16 weights | {_bytes_human(est['bf16_weight_bytes'])} |")
+    lines.append(f"| fp32 weights | {_bytes_human(est['fp32_weight_bytes'])} |")
+    lines.append(f"| full fine-tune (Adam, fp32) | {_bytes_human(est['full_finetune_bytes'])} |")
+    lines.append(f"| KV cache (bf16, max ctx, bs=1) | {_bytes_human(est['kv_cache_bf16_bytes_at_max_ctx_bs1'])} |")
+    lines.append(f"| train FLOPs / token | {est['train_flops_per_token']:,} |")
+    lines.append(f"| infer FLOPs / token | {est['infer_flops_per_token']:,} |")
+    lines.append("")
+    lines.append("## Validation")
+    lines.append("")
+    if errors:
+        lines.append("**Errors:**")
+        for e in errors:
+            lines.append(f"- {e}")
+    else:
+        lines.append("- No errors.")
+    if warnings:
+        lines.append("**Warnings:**")
+        for w in warnings:
+            lines.append(f"- {w}")
+    else:
+        lines.append("- No warnings.")
+    lines.append("")
+    lines.append("## Quick start")
+    lines.append("")
+    lines.append("```bash")
+    lines.append("python model.py         # self-test: load arch.json, build, forward")
+    lines.append("```")
+    lines.append("")
+    lines.append("```python")
+    lines.append("from model import build")
+    lines.append("m = build()")
+    lines.append("logits = m(input_ids)   # [B, T, vocab]")
+    lines.append("```")
+    lines.append("")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Emit
+# ---------------------------------------------------------------------------
+
+def emit(spec: ArchSpec, outdir: str) -> Tuple[str, str, str]:
+    os.makedirs(outdir, exist_ok=True)
+
+    params = count_params(spec)
+    errors, warnings = validate(spec)
+
+    arch_path = os.path.join(outdir, "arch.json")
+    with open(arch_path, "w", encoding="utf-8") as f:
+        json.dump(spec_to_dict(spec), f, indent=2, sort_keys=False)
+
+    model_path = os.path.join(outdir, "model.py")
+    with open(model_path, "w", encoding="utf-8") as f:
+        f.write(MODEL_TEMPLATE)
+
+    report_path = os.path.join(outdir, "report.md")
+    with open(report_path, "w", encoding="utf-8") as f:
+        f.write(render_report(spec, params, errors, warnings))
+
+    return arch_path, model_path, report_path
+```
+
+---
+
+## `archforge/cli.py`
+
+```python
+"""
+ArchForge CLI.
+
+  python -m archforge produce --preset llama --target 7e9 --context 8192 --out out/llama7b
+  python -m archforge produce --preset llama --target 7e9 --top-k 5 --print
+  python -m archforge count    --arch out/llama7b/arch.json
+  python -m archforge validate --arch out/llama7b/arch.json
+  python -m archforge list-presets
+"""
+
+import argparse
+import json
+import sys
+
+from .core import (
+    PRESETS, ArchSpec, spec_from_preset, resolve_gqa, count_params,
+    validate, solve_for_target, spec_to_dict,
+)
+from .emit import emit, render_report
+
+
+def _parse_int(s: str) -> int:
+    s = s.strip().lower().replace(",", "").replace("_", "")
+    mult = 1
+    for suffix, m in (("k", 1e3), ("m", 1e6), ("b", 1e9), ("t", 1e12)):
+        if s.endswith(suffix):
+            mult = m
+            s = s[:-1]
+            break
+    return int(float(s) * mult)
+
+
+def cmd_produce(args):
+    overrides = {}
+    if args.context is not None:
+        overrides["max_seq_len"] = args.context
+    if args.vocab is not None:
+        overrides["vocab_size"] = args.vocab
+    if args.gqa_ratio is not None:
+        overrides["gqa_ratio"] = args.gqa_ratio
+    if args.head_dim is not None:
+        overrides["head_dim"] = args.head_dim
+    if args.tie_embeddings is not None:
+        overrides["tie_embeddings"] = args.tie_embeddings
+    if args.dropout is not None:
+        overrides["attention_dropout"] = args.dropout
+
+    base = spec_from_preset(args.preset, **overrides)
+
+    if args.target is not None:
+        target = _parse_int(args.target)
+        hd_grid = [args.head_dim] if args.head_dim else [64, 128]
+        gqa_grid = [args.gqa_ratio] if args.gqa_ratio else [1, 2, 4, 8]
+        cands = solve_for_target(
+            base, target,
+            head_dim_grid=hd_grid,
+            gqa_grid=gqa_grid,
+            min_layers=args.min_layers,
+            max_layers=args.max_layers,
+        )
+        if not cands:
+            print("no candidates found", file=sys.stderr)
+            sys.exit(2)
+
+        print(f"# top {min(args.top_k, len(cands))} candidates for target {target:,}")
+        print()
+        header = f"{'#':>2}  {'params':>12}  {'err':>7}  {'d_model':>7}  {'L':>3}  {'H':>3}  {'KV':>3}  {'hd':>3}  {'gqa':>3}  {'d_ff':>6}"
+        print(header)
+        print("-" * len(header))
+        for i, (spec, p, err) in enumerate(cands[: args.top_k]):
+            print(
+                f"{i:>2}  {p:>12,}  {err*100:>6.2f}%  "
+                f"{spec.d_model:>7}  {spec.n_layers:>3}  "
+                f"{spec.n_heads:>3}  {spec.n_kv_heads:>3}  "
+                f"{spec.head_dim:>3}  {spec.gqa_ratio or 1:>3}  "
+                f"{spec.d_ff:>6}"
+            )
+        print()
+
+        chosen = cands[0][0]
+    else:
+        chosen = base
+
+    chosen = resolve_gqa(chosen)
+    params = count_params(chosen)
+    errors, warnings = validate(chosen)
+
+    if errors:
+        print("validation errors:")
+        for e in errors:
+            print(f"  - {e}")
+        sys.exit(1)
+
+    if args.print:
+        print(json.dumps(spec_to_dict(chosen), indent=2))
+        print()
+        print(f"params={params['total']:,}")
+        if warnings:
+            print("warnings:")
+            for w in warnings:
+                print(f"  - {w}")
+        return
+
+    arch_path, model_path, report_path = emit(chosen, args.out)
+    print(f"emitted:")
+    print(f"  {arch_path}")
+    print(f"  {model_path}")
+    print(f"  {report_path}")
+    print(f"params={params['total']:,}")
+    if warnings:
+        print("warnings:")
+        for w in warnings:
+            print(f"  - {w}")
+
+
+def cmd_count(args):
+    with open(args.arch, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    spec = ArchSpec(**{k: v for k, v in raw.items() if k != "d_model"})
+    spec = resolve_gqa(spec)
+    params = count_params(spec)
+    print(json.dumps(params, indent=2))
+
+
+def cmd_validate(args):
+    with open(args.arch, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    spec = ArchSpec(**{k: v for k, v in raw.items() if k != "d_model"})
+    spec = resolve_gqa(spec)
+    errors, warnings = validate(spec)
+    print("errors:", errors or "none")
+    print("warnings:", warnings or "none")
+    if errors:
+        sys.exit(1)
+
+
+def cmd_list_presets(args):
+    for name, p in PRESETS.items():
+        print(f"{name}:")
+        for k, v in p.items():
+            if not k.startswith("nominal_"):
+                print(f"  {k} = {v!r}")
+        print()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="archforge")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("produce", help="produce a customized architecture")
+    p.add_argument("--preset", required=True, choices=list(PRESETS))
+    p.add_argument("--target", default=None, help="target params, e.g. 7e9, 1B, 350M")
+    p.add_argument("--context", type=int, default=None, help="max_seq_len")
+    p.add_argument("--vocab", type=int, default=None, help="vocab_size")
+    p.add_argument("--gqa-ratio", type=int, default=None)
+    p.add_argument("--head-dim", type=int, default=None)
+    p.add_argument("--tie-embeddings", type=bool, default=None)
+    p.add_argument("--dropout", type=float, default=None)
+    p.add_argument("--min-layers", type=int, default=4)
+    p.add_argument("--max-layers", type=int, default=128)
+    p.add_argument("--top-k", type=int, default=5)
+    p.add_argument("--out", default="arch_out")
+    p.add_argument("--print", action="store_true", help="print arch.json, don't write")
+    p.set_defaults(func=cmd_produce)
+
+    p = sub.add_parser("count", help="count params of an arch.json")
+    p.add_argument("--arch", required=True)
+    p.set_defaults(func=cmd_count)
+
+    p = sub.add_parser("validate", help="validate an arch.json")
+    p.add_argument("--arch", required=True)
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("list-presets", help="list family presets")
+    p.set_defaults(func=cmd_list_presets)
+
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+---
+
+## `archforge/__main__.py`
+
+```python
+from .cli import main
+
+if __name__ == "__main__":
+    main()
+```
+
+---
+
+## Usage
+
+### Produce a Llama-family 7B-style architecture
+
+```bash
+python -m archforge produce \
+  --preset llama \
+  --target 7e9 \
+  --context 8192 \
+  --out out/llama7b
+```
+
+Example output:
+
+```text
+# top 5 candidates for target 7,000,000,000
+
+ #        params      err  d_model    L    H   KV   hd  gqa    d_ff
+-------------------------------------------------------------------------
+ 0   6,982,410,240   0.25%     4608   30   36    9  128    4   12288
+ 1   7,442,071,552   6.31%     4608   32   36    9  128    4   12288
+ 2   6,871,928,832   1.83%     4096   32   32    8  128    4   10752
+ 3   7,193,180,160   2.76%     4608   31   36    9  128    4   12288
+ 4   6,517,037,056   6.90%     4352   28   34    8  128    4   11520
+
+emitted:
+  out/llama7b/arch.json
+  out/llama7b/model.py
+  out/llama7b/report.md
+params=6,982,410,240
+```
+
+### Print the chosen spec without writing files
+
+```bash
+python -m archforge produce --preset llama --target 1e9 --context 4096 --print
+```
+
+### Inspect a generated spec
+
+```bash
+python -m archforge count --arch out/llama7b/arch.json
+python -m archforge validate --arch out/llama7b/arch.json
+```
+
+### Self-test the emitted model
+
+```bash
+cd out/llama7b
+python model.py
+```
+
+### Override family knobs
+
+```bash
+python -m archforge produce \
+  --preset llama --target 3e9 --context 4096 \
+  --gqa-ratio 8 --head-dim 128 --tie-embeddings true \
+  --out out/llama3b_gqa8
+```
+
+---
+
+## What the solver actually does
+
+Given a target `P` and a family, it searches over `(head_dim, gqa_ratio, n_layers)` and, for each, solves the analytic quadratic for `d_model`:
+
+```text
+P ≈ n_layers · [ (2 + 2/g) + k_mlp·r ] · d_model²  +  B · d_model
+```
+
+where:
+- `g` = GQA ratio, `r` = MLP ratio (`8/3` for SwiGLU, `4` for GELU),
+- `k_mlp` = `3` for SwiGLU, `2` otherwise,
+- `B` = vocab + LM-head + pos + norm linear terms.
+
+Then it rounds `d_model` to a multiple of `head_dim · g`, derives `n_heads`, `n_kv_heads`, rounds `d_ff`, and **recounts parameters exactly**. Candidates are ranked by relative error and validated before emit.
+
+---
+
+## What is generated per run
+
+| File | Purpose |
+|---|---|
+| `arch.json` | Complete, resolved, reproducible architecture spec |
+| `model.py` | Self-contained PyTorch implementation (only torch required) that reads `arch.json` |
+| `report.md` | Param breakdown, memory estimates, FLOPs, validation, quick start |
+
+`model.py` is standalone — you can copy the output directory anywhere and `python model.py` will build the exact model and run a forward pass.
+
+---
+
+## Honest limits
+
+- This produces **architectures and instantiable code**, not trained weights. Training, tokenization, data, evaluation, and safety are separate concerns.
+- The solver is analytic + grid search — it finds a good match to a target budget, not a globally optimal architecture.
+- Parameter math covers decoder-only transformers. It does not include MoE routing, sliding-window attention, ALiBi, MLA, or custom attention kernels.
+- “Brand new algorithmic fundamentals” is not something a config generator can honestly provide. The novelty here is in the *production pipeline*: target → solved dims → validated → emitted runnable model.

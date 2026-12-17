@@ -25,11 +25,15 @@ import {
   type TrainingMethod,
   type WeightPrecision,
 } from '../engine/architecture';
-import type { EngineeringSubject } from '../engine/contracts';
+import type { EngineeringSubject, JobLeaseRecord } from '../engine/contracts';
+import type { ArchForgeSpec } from '../engine/archforge';
+import { AneNitroLaunchpad } from './AneNitroLaunchpad';
+import { ArchForgeStudio } from './ArchForgeStudio';
 
 interface ArchitectureLabProps {
   onRegisterSubject: (subject: EngineeringSubject) => void;
   onOpenRegistry?: () => void;
+  onLaunchJob?: (job: JobLeaseRecord) => void;
 }
 
 function formatParams(n: number): string {
@@ -41,8 +45,11 @@ function formatParams(n: number): string {
 export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
   onRegisterSubject,
   onOpenRegistry,
+  onLaunchJob,
 }) => {
-  const [config, setConfig] = useState<ArchitectureConfig>(ARCHITECTURE_PRESETS['gemma3-12b-bf16']);
+  const [labMode, setLabMode] = useState<'designer' | 'archforge'>('designer');
+  const [loadedFromArchForge, setLoadedFromArchForge] = useState<string | null>(null);
+  const [config, setConfig] = useState<ArchitectureConfig>(ARCHITECTURE_PRESETS['gemma3-4b-ane']);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedOwnerHash, setCopiedOwnerHash] = useState(false);
   const [createdSubject, setCreatedSubject] = useState<EngineeringSubject | null>(null);
@@ -60,12 +67,13 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
     setConfig((prev) => ({ ...prev, [key]: val }));
   };
 
-  const handleRegister = () => {
-    if (!validation.valid) return;
+  const handleRegister = (): EngineeringSubject | null => {
+    if (!validation.valid) return null;
     const subject = createEngineeringSubjectFromArchitecture(config, memory);
     onRegisterSubject(subject);
     setCreatedSubject(subject);
     setCopiedOwnerHash(false);
+    return subject;
   };
 
   const handleCopyCommand = () => {
@@ -134,6 +142,53 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
         </button>
       </div>
 
+      {/* Workspace Mode Switcher: Designer vs ArchForge Solver & Code Emitter */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setLabMode('designer')}
+            data-testid="tab-arch-designer"
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              labMode === 'designer'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Designer &amp; ANE Nitro Launchpad
+          </button>
+          <button
+            type="button"
+            onClick={() => setLabMode('archforge')}
+            data-testid="tab-archforge"
+            className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              labMode === 'archforge'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            ArchForge v2 Solver · Sweep · Diff · Code Emitter
+          </button>
+        </div>
+
+        {loadedFromArchForge && labMode === 'designer' && (
+          <div className="text-xs text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3 py-1.5 rounded-lg">
+            Loaded solved spec <span className="font-mono font-semibold">{loadedFromArchForge}</span> — ready to generate Owner&apos;s Hash &amp; run ANE Nitro Boost.
+          </div>
+        )}
+      </div>
+
+      {labMode === 'archforge' ? (
+        <ArchForgeStudio
+          onLoadIntoDesigner={(nextConfig, sourceSpec: ArchForgeSpec) => {
+            setConfig(nextConfig);
+            setCreatedSubject(null);
+            setLoadedFromArchForge(sourceSpec.name);
+            setLabMode('designer');
+          }}
+        />
+      ) : (
+      <>
       {/* Preset Selector */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">
@@ -249,6 +304,18 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
           </ul>
         </div>
       )}
+
+      {/* Neural Engine Accelerator · Nitro Boost Launchpad (Post-Birth River Jump -> Boat Landing) */}
+      <AneNitroLaunchpad
+        config={config}
+        birthedSubject={createdSubject}
+        onSelectPreset={(preset) => {
+          setCreatedSubject(null);
+          setConfig(preset);
+        }}
+        onBirthModel={handleRegister}
+        onLaunchJob={onLaunchJob}
+      />
 
       {/* Main 2-column workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -910,6 +977,8 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
           </div>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };

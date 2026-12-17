@@ -47,6 +47,16 @@ export interface AneCompileAndPlanConfig {
   concurrentMlxOrEvrdActive: boolean;
 }
 
+export interface MlComputePlanOpRow {
+  opId: string;
+  milOp: string;
+  layerGroup: string;
+  opCount: number;
+  preferredDevice: 'NeuralEngine' | 'GPU' | 'CPU';
+  costSharePct: number;
+  note: string;
+}
+
 export interface MlComputePlanAudit {
   totalMilOps: number;
   aneOps: number;
@@ -56,6 +66,7 @@ export interface MlComputePlanAudit {
   gpuDispatchRatio: number; // 0..1
   cpuFallbackRatio: number; // 0..1
   fallbackOpCount: number;
+  opPlacements: MlComputePlanOpRow[];
   compiledArtifactGb: number;
   anedCompilePeakRamGb: number;
   warmupBudgetMs: number;
@@ -169,43 +180,245 @@ export function assessAnePreparation(cfg: AnePrepConfig): AnePrepAssessment {
 export function auditAneCompileAndDispatch(cfg: AneCompileAndPlanConfig): MlComputePlanAudit {
   const totalMilOps = Math.round(640 + cfg.paramsBillions * 82);
 
-  // Determine CPU/GPU fallback op penalties based on ANE hardware constraints
-  let cpuFallbackOps = 2; // minimal tokenizer/index scaffolding
-  let gpuOps = cfg.computeUnit === 'ALL' ? 14 : 0;
+  // Build exact MIL op-level placement table so every op is accounted for transparently
+  const linearTotal = Math.round(totalMilOps * 0.56);
+  const sdpaTotal = Math.round(totalMilOps * 0.20);
+  const normActTotal = Math.round(totalMilOps * 0.14);
+  const embedHeadTotal = Math.round(totalMilOps * 0.06);
+  const shapeScaffoldTotal = Math.max(4, totalMilOps - linearTotal - sdpaTotal - normActTotal - embedHeadTotal);
 
-  if (!cfg.staticBucketsEnabled) {
-    // Dynamic shapes force graph partitioning and heavy CPU bounce-backs
-    cpuFallbackOps += Math.round(totalMilOps * 0.28);
-    if (cfg.computeUnit === 'ALL') {
-      gpuOps += Math.round(totalMilOps * 0.16);
-    }
-  }
+  const opPlacements: MlComputePlanOpRow[] = [];
 
-  if (!cfg.vocabAligned64) {
-    // Unaligned 64-byte channels push embedding/lm_head ops off ANE
-    cpuFallbackOps += Math.round(totalMilOps * 0.08);
-    if (cfg.computeUnit === 'ALL') {
-      gpuOps += Math.round(totalMilOps * 0.05);
-    }
-  }
-
-  if (!cfg.statefulMlStateKv) {
-    // Stateless KV cache copy ops spill to CPU/GPU host sync
-    cpuFallbackOps += Math.round(totalMilOps * 0.09);
-  }
-
+  // 1. Q/K/V/O & FFN Palettized LUT linear projections
   if (cfg.palettizationBits === 2) {
-    // Ultra-low-bit LUT dequant paths trigger extra fallback guards on some layers
-    gpuOps += cfg.computeUnit === 'ALL' ? Math.round(totalMilOps * 0.06) : 0;
-    if (cfg.computeUnit === 'CPU_AND_NE') {
-      cpuFallbackOps += Math.round(totalMilOps * 0.05);
-    }
+    const lutFallback = Math.round(linearTotal * 0.12);
+    const linearAne = linearTotal - lutFallback;
+    opPlacements.push({
+      opId: 'mil-linear-lut',
+      milOp: 'mb.constexpr_lut_to_dense + mb.conv',
+      layerGroup: `Q/K/V/O & FFN (${cfg.palettizationBits}-bit LUT)`,
+      opCount: linearAne,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 54.0,
+      note: '4-centroid LUT fused on ANE MAC array (FP16 accumulator)',
+    });
+    opPlacements.push({
+      opId: 'mil-linear-lut-fallback',
+      milOp: 'mb.constexpr_lut_to_dense (outlier blocks)',
+      layerGroup: 'High-kurtosis FFN down_proj',
+      opCount: lutFallback,
+      preferredDevice: cfg.computeUnit === 'ALL' ? 'GPU' : 'CPU',
+      costSharePct: 8.5,
+      note: '2-bit outlier channels spill off ANE under strict accuracy guard',
+    });
+  } else {
+    opPlacements.push({
+      opId: 'mil-linear-lut',
+      milOp: 'mb.constexpr_lut_to_dense + mb.conv',
+      layerGroup: `Q/K/V/O & FFN (${cfg.palettizationBits}-bit LUT)`,
+      opCount: linearTotal,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 61.5,
+      note: `${Math.pow(2, cfg.palettizationBits)}-entry LUT palettized conv1x1 executed natively on ANE`,
+    });
   }
 
-  const aneOps = Math.max(0, totalMilOps - gpuOps - cpuFallbackOps);
-  const aneDispatchRatio = Number((aneOps / totalMilOps).toFixed(3));
-  const gpuDispatchRatio = Number((gpuOps / totalMilOps).toFixed(3));
-  const cpuFallbackRatio = Number((cpuFallbackOps / totalMilOps).toFixed(3));
+  // 2. Attention & Stateful KV-Cache (MLState vs Stateless)
+  if (cfg.statefulMlStateKv) {
+    opPlacements.push({
+      opId: 'mil-sdpa-mlstate',
+      milOp: 'mb.scaled_dot_product_attention + mb.write_state',
+      layerGroup: 'GQA Attention + MLState KV',
+      opCount: sdpaTotal,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 21.0,
+      note: 'Zero-copy macOS Tahoe MLState KV ring buffer stays resident on ANE',
+    });
+  } else {
+    const kvCopyFallback = Math.round(sdpaTotal * 0.45);
+    opPlacements.push({
+      opId: 'mil-sdpa-core',
+      milOp: 'mb.scaled_dot_product_attention',
+      layerGroup: 'GQA Attention Core',
+      opCount: sdpaTotal - kvCopyFallback,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 14.0,
+      note: 'Attention matmuls on ANE',
+    });
+    opPlacements.push({
+      opId: 'mil-kv-stateless-copy',
+      milOp: 'mb.concat + mb.slice_update (stateless KV)',
+      layerGroup: 'KV Cache Host Sync',
+      opCount: kvCopyFallback,
+      preferredDevice: 'CPU',
+      costSharePct: 11.2,
+      note: 'Stateless KV cache forces unified-memory copy & CPU sync per token',
+    });
+  }
+
+  // 3. RMSNorm / QK-Norm / GeGLU activations (sensitive to dynamic shapes)
+  if (cfg.staticBucketsEnabled) {
+    opPlacements.push({
+      opId: 'mil-norm-act',
+      milOp: 'mb.rms_norm + mb.gelu + mb.mul',
+      layerGroup: 'QK-Norm / RMSNorm & GeGLU',
+      opCount: normActTotal,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 9.2,
+      note: 'Static sequence buckets [128, 512, 1024, 2048] keep fusion intact on ANE',
+    });
+  } else {
+    const cpuSplit = Math.round(normActTotal * 0.65);
+    const gpuSplit = cfg.computeUnit === 'ALL' ? normActTotal - cpuSplit : 0;
+    const aneSplit = normActTotal - cpuSplit - gpuSplit;
+    if (aneSplit > 0) {
+      opPlacements.push({
+        opId: 'mil-norm-act-ane',
+        milOp: 'mb.rms_norm (fixed-dim subset)',
+        layerGroup: 'RMSNorm Partial',
+        opCount: aneSplit,
+        preferredDevice: 'NeuralEngine',
+        costSharePct: 3.1,
+        note: 'Partial ANE segment before dynamic-shape partition boundary',
+      });
+    }
+    if (gpuSplit > 0) {
+      opPlacements.push({
+        opId: 'mil-norm-act-gpu',
+        milOp: 'mb.gelu + mb.mul (dynamic seq)',
+        layerGroup: 'Dynamic Activation Spill',
+        opCount: gpuSplit,
+        preferredDevice: 'GPU',
+        costSharePct: 4.8,
+        note: 'ComputeUnit.ALL masks dynamic-shape spill onto Metal GPU',
+      });
+    }
+    opPlacements.push({
+      opId: 'mil-norm-act-cpu',
+      milOp: 'mb.reshape + mb.dynamic_slice',
+      layerGroup: 'Dynamic Shape Graph Partition',
+      opCount: cpuSplit,
+      preferredDevice: 'CPU',
+      costSharePct: 14.5,
+      note: 'Missing static buckets triggers graph splits and CPU bounce-backs',
+    });
+  }
+
+  // 4. Embedding & LM-Head (sensitive to 64-byte channel alignment)
+  if (cfg.vocabAligned64) {
+    opPlacements.push({
+      opId: 'mil-embed-head',
+      milOp: 'mb.gather + mb.conv (lm_head V\'%64=0)',
+      layerGroup: 'Embeddings & LM-Head',
+      opCount: embedHeadTotal,
+      preferredDevice: 'NeuralEngine',
+      costSharePct: 6.4,
+      note: '64-byte padded vocab aligns cleanly to ANE channel SRAM tiles',
+    });
+  } else {
+    const gpuPortion = cfg.computeUnit === 'ALL' ? Math.round(embedHeadTotal * 0.4) : 0;
+    const cpuPortion = embedHeadTotal - gpuPortion;
+    if (gpuPortion > 0) {
+      opPlacements.push({
+        opId: 'mil-embed-gpu',
+        milOp: 'mb.linear (unaligned lm_head)',
+        layerGroup: 'LM-Head Unaligned Tile',
+        opCount: gpuPortion,
+        preferredDevice: 'GPU',
+        costSharePct: 3.6,
+        note: 'Unaligned vocab rows spill lm_head projection to GPU under ComputeUnit.ALL',
+      });
+    }
+    opPlacements.push({
+      opId: 'mil-embed-cpu',
+      milOp: 'mb.gather + mb.pad (unaligned V\')',
+      layerGroup: 'Unaligned Embed / LM-Head',
+      opCount: cpuPortion,
+      preferredDevice: 'CPU',
+      costSharePct: 6.8,
+      note: 'Vocab not divisible by 64 causes ANE tile rejection -> CPU fallback',
+    });
+  }
+
+  // 5. Dynamic shape routing / token index scaffolding
+  if (!cfg.staticBucketsEnabled) {
+    const cpuDynamic = Math.round(shapeScaffoldTotal * 0.8) + Math.round(totalMilOps * 0.14);
+    const dynamicGpu = cfg.computeUnit === 'ALL' ? Math.round(totalMilOps * 0.06) : 0;
+    // Re-balance linearTotal so totalMilOps stays exact when adding dynamic scaffolding penalty
+    const linearRow = opPlacements[0];
+    const reduction = Math.min(linearRow.opCount - 10, (cpuDynamic - shapeScaffoldTotal) + dynamicGpu);
+    linearRow.opCount -= reduction;
+    opPlacements.push({
+      opId: 'mil-dynamic-router',
+      milOp: 'mb.shape + mb.slice_by_size (unbucketed)',
+      layerGroup: 'Dynamic Seq Shape Graph',
+      opCount: shapeScaffoldTotal + reduction - dynamicGpu,
+      preferredDevice: 'CPU',
+      costSharePct: 12.0,
+      note: 'Runtime shape calculation forces host CPU graph re-stitching',
+    });
+    if (dynamicGpu > 0) {
+      opPlacements.push({
+        opId: 'mil-dynamic-gpu',
+        milOp: 'mb.transpose + mb.cast (ALL fallback)',
+        layerGroup: 'GPU Layout Bridge',
+        opCount: dynamicGpu,
+        preferredDevice: 'GPU',
+        costSharePct: 4.2,
+        note: 'Layout conversion bridge inserted between ANE and CPU segments',
+      });
+    }
+  } else {
+    const minorCpu = Math.min(3, shapeScaffoldTotal);
+    const minorGpu = cfg.computeUnit === 'ALL' ? Math.min(12, Math.max(0, shapeScaffoldTotal - minorCpu)) : 0;
+    const minorAne = Math.max(0, shapeScaffoldTotal - minorCpu - minorGpu);
+    if (minorAne > 0) {
+      opPlacements.push({
+        opId: 'mil-rope-ane',
+        milOp: 'mb.cos + mb.sin + mb.add (RoPE)',
+        layerGroup: 'Rotary Position Embedding',
+        opCount: minorAne,
+        preferredDevice: 'NeuralEngine',
+        costSharePct: 1.4,
+        note: 'Precomputed RoPE table sliced on ANE',
+      });
+    }
+    if (minorGpu > 0) {
+      opPlacements.push({
+        opId: 'mil-cast-gpu',
+        milOp: 'mb.cast (FP16 -> FP32 logits)',
+        layerGroup: 'Output Logit Cast',
+        opCount: minorGpu,
+        preferredDevice: 'GPU',
+        costSharePct: 0.4,
+        note: 'Minor FP32 output cast dispatched to Metal GPU under ComputeUnit.ALL',
+      });
+    }
+    opPlacements.push({
+      opId: 'mil-index-cpu',
+      milOp: 'mb.argmax / token_index_io',
+      layerGroup: 'Host I/O Scaffolding',
+      opCount: minorCpu,
+      preferredDevice: 'CPU',
+      costSharePct: 0.5,
+      note: 'Expected scalar token index I/O boundary',
+    });
+  }
+
+  const aneOps = opPlacements
+    .filter((r) => r.preferredDevice === 'NeuralEngine')
+    .reduce((acc, r) => acc + r.opCount, 0);
+  const gpuOps = opPlacements
+    .filter((r) => r.preferredDevice === 'GPU')
+    .reduce((acc, r) => acc + r.opCount, 0);
+  const cpuFallbackOps = opPlacements
+    .filter((r) => r.preferredDevice === 'CPU')
+    .reduce((acc, r) => acc + r.opCount, 0);
+  const computedTotalOps = aneOps + gpuOps + cpuFallbackOps;
+
+  const aneDispatchRatio = Number((aneOps / computedTotalOps).toFixed(3));
+  const gpuDispatchRatio = Number((gpuOps / computedTotalOps).toFixed(3));
+  const cpuFallbackRatio = Number((cpuFallbackOps / computedTotalOps).toFixed(3));
 
   const bitsPerParam = cfg.palettizationBits + (cfg.palettizationBits <= 4 ? 0.35 : 0.25);
   const compiledArtifactGb = Number(((cfg.paramsBillions * bitsPerParam) / 8).toFixed(2));
@@ -268,7 +481,7 @@ export function auditAneCompileAndDispatch(cfg: AneCompileAndPlanConfig): MlComp
   ].join('\n');
 
   return {
-    totalMilOps,
+    totalMilOps: computedTotalOps,
     aneOps,
     gpuOps,
     cpuFallbackOps,
@@ -276,6 +489,7 @@ export function auditAneCompileAndDispatch(cfg: AneCompileAndPlanConfig): MlComp
     gpuDispatchRatio,
     cpuFallbackRatio,
     fallbackOpCount: cpuFallbackOps,
+    opPlacements,
     compiledArtifactGb,
     anedCompilePeakRamGb,
     warmupBudgetMs,

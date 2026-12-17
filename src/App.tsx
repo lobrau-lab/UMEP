@@ -245,6 +245,7 @@ export default function App() {
       return { ...prev, activeDomain: domainId, operatingLevel: nextLevel };
     });
     setMobileNavOpen(false);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   };
 
   const handleToggleP0 = (id: string) => {
@@ -640,6 +641,7 @@ export default function App() {
             <ArchitectureLab
               onRegisterSubject={handleRegisterSubject}
               onOpenRegistry={() => navigateDomain('registry')}
+              onLaunchJob={handleLaunchJob}
             />
           )}
           {state.activeDomain === 'tokenizer' && <TokenizerLab />}

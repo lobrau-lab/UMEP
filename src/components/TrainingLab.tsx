@@ -845,8 +845,8 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
                   onChange={(e) => setAneSourcePrecision(e.target.value as 'bf16' | 'fp16')}
                   className="w-full px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
                 >
-                  <option value="bf16">BF16 (Gemma Default)</option>
-                  <option value="fp16">FP16 Pre-Clamped</option>
+                  <option value="bf16">BF16 (Gemma)</option>
+                  <option value="fp16">FP16 Clamped</option>
                 </select>
               </div>
               <div>
@@ -862,10 +862,10 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
                   onChange={(e) => setAnePalBits(Number(e.target.value) as AnePalettizationBits)}
                   className="w-full px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
                 >
-                  <option value={2}>2-bit LUT (4 centroids)</option>
-                  <option value={4}>4-bit LUT (16 centroids)</option>
-                  <option value={6}>6-bit LUT (64 centroids)</option>
-                  <option value={8}>8-bit LUT (256 centroids)</option>
+                  <option value={2}>2-bit (4 LUT)</option>
+                  <option value={4}>4-bit (16 LUT)</option>
+                  <option value={6}>6-bit (64 LUT)</option>
+                  <option value={8}>8-bit (256 LUT)</option>
                 </select>
               </div>
               <div>

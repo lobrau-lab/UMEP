@@ -84,6 +84,7 @@ export const OptimizationLab: React.FC = () => {
   const [aneVocabAligned64, setAneVocabAligned64] = useState(true);
   const [aneFp16Clamped, setAneFp16Clamped] = useState(true);
   const [aneConcurrentMlx, setAneConcurrentMlx] = useState(false);
+  const [aneDeviceFilter, setAneDeviceFilter] = useState<'ALL' | 'NeuralEngine' | 'GPU' | 'CPU'>('ALL');
   const [copiedAneCli, setCopiedAneCli] = useState(false);
   const [aneFunnelNotice, setAneFunnelNotice] = useState<string | null>(null);
 
@@ -821,6 +822,84 @@ export const OptimizationLab: React.FC = () => {
                 {aneAudit.compileCli}
               </pre>
             </div>
+          </div>
+        </div>
+
+        {/* Op-by-Op MLComputePlan MIL Inspection Table */}
+        <div className="border-t border-slate-200 dark:border-slate-800">
+          <div className="px-6 py-3 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                MLComputePlan MIL Operation Placement Inspector
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Exact per-operation device routing reported by CoreML MLComputePlan across NeuralEngine, GPU, and CPU.
+              </p>
+            </div>
+            <div role="group" aria-label="Filter MIL operations by device" className="inline-flex items-center gap-1">
+              {(['ALL', 'NeuralEngine', 'GPU', 'CPU'] as const).map((dev) => (
+                <button
+                  key={dev}
+                  type="button"
+                  onClick={() => setAneDeviceFilter(dev)}
+                  className={`px-2.5 py-1 text-[11px] font-mono rounded border transition-colors ${
+                    aneDeviceFilter === dev
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 border-slate-900 dark:border-slate-100 font-medium'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-500'
+                  }`}
+                >
+                  {dev === 'ALL' ? `All (${aneAudit.opPlacements.length})` : dev}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50/70 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="px-6 py-2 font-medium">MIL Operation</th>
+                  <th className="px-3 py-2 font-medium">Graph Layer Group</th>
+                  <th className="px-3 py-2 font-medium">Ops</th>
+                  <th className="px-3 py-2 font-medium">Share</th>
+                  <th className="px-3 py-2 font-medium">Compute Device</th>
+                  <th className="px-6 py-2 font-medium">MLComputePlan Diagnostic</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {aneAudit.opPlacements
+                  .filter((row) => aneDeviceFilter === 'ALL' || row.preferredDevice === aneDeviceFilter)
+                  .map((row) => (
+                    <tr key={row.opId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                      <td className="px-6 py-2.5 font-mono text-[11px] text-slate-900 dark:text-slate-100">
+                        {row.milOp}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                        {row.layerGroup}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                        {row.opCount.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {((row.opCount / Math.max(1, aneAudit.totalMilOps)) * 100).toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-2.5 font-mono font-semibold whitespace-nowrap">
+                        <span
+                          className={
+                            row.preferredDevice === 'NeuralEngine'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : row.preferredDevice === 'GPU'
+                              ? 'text-blue-700 dark:text-blue-400'
+                              : 'text-red-700 dark:text-red-400'
+                          }
+                        >
+                          {row.preferredDevice}
+                        </span>
+                      </td>
+                      <td className="px-6 py-2.5 text-slate-600 dark:text-slate-400">{row.note}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

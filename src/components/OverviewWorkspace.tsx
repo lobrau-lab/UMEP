@@ -83,7 +83,7 @@ export const OverviewWorkspace: React.FC<OverviewWorkspaceProps> = ({
             onClick={() => onNavigateDomain('architecture')}
             className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
           >
-            Design Architecture
+            ANE Nitro &amp; Architecture Lab
           </button>
           <button
             type="button"
