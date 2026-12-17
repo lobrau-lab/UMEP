@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Eye, Server, Shield, Cpu, CheckCircle2, AlertTriangle, Layers } from 'lucide-react';
 import { HARDWARE_NODES } from '../engine/contracts';
+import { ISO_001_MACOS_TAHOE_ANE_SEATBELT } from '../engine/ane';
 
 export const MultimodalInferenceLab: React.FC = () => {
   const [selectedModality, setSelectedModality] = useState<'vlm' | 'audio_speech' | 'video'>('vlm');
@@ -8,11 +9,11 @@ export const MultimodalInferenceLab: React.FC = () => {
 
   const manifests = {
     vlm: {
-      name: 'Qwen2.5-VL-7B-MLX-4bit (Vision-Language)',
-      encoders: 'SigLIP-So400M Vision Tower (FP16) + 2-Layer MLP Spatial Projector',
-      backbone: 'Qwen2.5-7B GQA Transformer (Affine 4-bit g=64)',
-      tokenBudget: 'Dynamic resolution tiling (256–1,280 image tokens/frame)',
-      m5Note: 'Fits within 24 GB M5 Metal ceiling at 4K context (~7.4 GB peak).',
+      name: 'Gemma-3-12B-Vision-IT (Vision-Language)',
+      encoders: 'SigLIP Vision Encoder (FP16) + Pan-and-Scan Spatial Projector',
+      backbone: 'Gemma-3-12B GQA Transformer (Affine 4-bit g=64 · QK-Norm)',
+      tokenBudget: 'Fixed 256 soft tokens per 896×896 crop (dynamic pan-and-scan)',
+      m5Note: 'Fits within 24 GB M5 Metal ceiling at 4K context (~8.2 GB peak); SigLIP vision tower eligible for CoreML ANE offload.',
     },
     audio_speech: {
       name: 'Whisper-Large-v3-Turbo + Speech Adapter',
@@ -166,9 +167,9 @@ const M5_COMPUTE_BLOCKS = [
   },
   {
     block: 'Apple Neural Engine (ANE · 16-Core NPU)',
-    specs: '~32 MB on-chip SRAM · F16 only',
-    role: 'Inference-only via Core ML; ignored by MLX',
-    limitation: 'No public backprop API; private _ANEClient hacks hit ~5–9% util, <=110M ceiling',
+    specs: 'FP16 / INT8 / Palettized LUT · CoreML + aned',
+    role: 'Fixed-function inference accelerator via 4-stage pipeline: GPU QAT -> .mlmodelc + MLState -> MLComputePlan audit',
+    limitation: 'No public general autograd backprop API; requires static sequence buckets, 64-byte channel alignment, and BF16->FP16 ±65,504 clamping',
   },
   {
     block: 'M5 GPU + Neural Accelerators (NAX)',
@@ -215,29 +216,17 @@ export const ComputeIsolationLab: React.FC = () => {
   );
   const [pthAuditRun, setPthAuditRun] = useState(false);
 
-  const sbplSnippet = `(version 1)
-(deny default)
-(import "bsd.sb")
-;; Parameterized macOS Tahoe (26.2) Seatbelt Profile (ISO-001)
-;; Research Lab: zero outbound IP egress; lease-scoped Metal UDS only
-(allow mach-lookup
-  (global-name "com.apple.MTLCompilerService")
-  (global-name "com.apple.windowserver.active"))
-(allow iokit-open
-  (iokit-user-client-class "AGXAccelerator")
-  (iokit-user-client-class "IOSurfaceRootUserClient"))
-(allow file-read* (subpath (param "RO_BASE_ENV")))
-(allow file-read* (subpath (param "RO_CAS_INPUT")))
-(allow file-read* file-write* (subpath (param "RW_JOB_STAGING")))
-(deny network-outbound (remote ip))`;
+  const sbplSnippet = ISO_001_MACOS_TAHOE_ANE_SEATBELT;
 
   const bwrapSnippet = `# Arch Linux RTX 5070 12 GB Sandbox (ISO-001: bwrap + Landlock + seccomp)
-# Device scoping via mount namespace + Landlock; seccomp blocks high-risk syscalls only
+# Host-boot systemd prereq: nvidia-modprobe -u -c=0 (creates /dev/nvidia-uvm before unprivileged launch)
+# Device scoping via mount namespace + Landlock + job-sized /dev/shm (PyTorch DataLoader IPC)
 bwrap \\
   --unshare-net --unshare-pid --die-with-parent \\
   --ro-bind /opt/umep/envs/base-cuda128-sha256_4d19 /env \\
   --ro-bind /var/umep/cas/objects /cas \\
   --bind /var/umep/cas/.staging/lease-069 /staging \\
+  --tmpfs /dev/shm --size 4294967296 \\
   --dev-bind /dev/nvidia0 /dev/nvidia0 \\
   --dev-bind /dev/nvidiactl /dev/nvidiactl \\
   --dev-bind /dev/nvidia-uvm /dev/nvidia-uvm \\

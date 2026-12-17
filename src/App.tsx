@@ -61,7 +61,7 @@ import { ComputeIsolationLab, MultimodalInferenceLab } from './components/Multim
 import { SecurityPromotionLab } from './components/SecurityPromotionLab';
 import { RegistryPipelineLab } from './components/RegistryPipelineLab';
 
-const STORAGE_KEY = 'umep_studio_v1';
+const STORAGE_KEY = 'umep_studio_v2_ane';
 
 interface PersistedWorkspace {
   activeDomain: string;
@@ -110,6 +110,35 @@ function createInitialWorkspace(): PersistedWorkspace {
   };
 }
 
+function normalizeSubjectOwnership(subject: EngineeringSubject): EngineeringSubject {
+  const primaryArtifact =
+    subject.artifacts.find((a) => a.role === 'weights' || a.role === 'state_graph') ??
+    subject.artifacts[0];
+  const canonicalHash =
+    subject.ownership?.ownersHash ||
+    subject.lineage?.ownersHash ||
+    subject.lineage?.artifactSha256 ||
+    primaryArtifact?.sha256 ||
+    '';
+  const ownerId = subject.ownership?.ownerId || subject.lineage?.ownerId || 'umep-owner@local';
+  const generatedAt = subject.ownership?.generatedAt || subject.createdAt;
+  return {
+    ...subject,
+    ownership: subject.ownership ?? {
+      ownerId,
+      ownersHash: canonicalHash,
+      generatedAt,
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: canonicalHash,
+    },
+    lineage: {
+      ...subject.lineage,
+      ownersHash: subject.lineage.ownersHash || canonicalHash,
+      ownerId: subject.lineage.ownerId || ownerId,
+    },
+  };
+}
+
 function loadWorkspace(): PersistedWorkspace {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -119,7 +148,10 @@ function loadWorkspace(): PersistedWorkspace {
     return {
       ...defaults,
       ...parsed,
-      subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0 ? parsed.subjects : defaults.subjects,
+      subjects:
+        Array.isArray(parsed.subjects) && parsed.subjects.length > 0
+          ? parsed.subjects.map(normalizeSubjectOwnership)
+          : defaults.subjects,
       datasets: Array.isArray(parsed.datasets) ? parsed.datasets : defaults.datasets,
       jobs: Array.isArray(parsed.jobs) ? parsed.jobs : defaults.jobs,
       evidence: Array.isArray(parsed.evidence) ? parsed.evidence : defaults.evidence,
@@ -223,9 +255,26 @@ export default function App() {
   };
 
   const handleRegisterSubject = (subject: EngineeringSubject) => {
+    const ownersHash = subject.ownership.ownersHash;
+    const commitRecord: ArtifactCommitRecord = {
+      commitId: `cmt-${ownersHash.slice(0, 6)}`,
+      artifactSha256: ownersHash,
+      ownersHash,
+      ownerId: subject.ownership.ownerId,
+      modelName: subject.identity.name,
+      sizeBytes: subject.resourceProfile.staticFootprintBytes,
+      commitState: 'COMMITTED',
+      stagingDirPath: `~/umep/cas/.staging/${subject.lineage.leaseId}`,
+      casTargetPath: `~/umep/cas/objects/${ownersHash.slice(0, 2)}/${ownersHash.slice(2, 16)}`,
+      sameFilesystemMount: true,
+      leaseId: subject.lineage.leaseId,
+      fencingToken: subject.lineage.fencingToken,
+      committedAt: subject.createdAt,
+    };
     setState((prev) => ({
       ...prev,
       subjects: [subject, ...prev.subjects],
+      commits: [commitRecord, ...prev.commits],
     }));
   };
 
@@ -274,6 +323,14 @@ export default function App() {
         }
         if (signal === 'SIGINT_CANCEL') {
           return { ...j, outcome: 'CANCELLED', tokensPerSec: 0 };
+        }
+        if (j.outcome === 'WARMING_UP') {
+          return {
+            ...j,
+            currentStep: Math.min(j.totalSteps, j.currentStep + 25),
+            outcome: 'PROCESSING',
+            tokensPerSec: j.tokensPerSec > 0 ? j.tokensPerSec : 42,
+          };
         }
         const nextStep = Math.min(j.totalSteps, j.currentStep + 50);
         return {
@@ -580,7 +637,10 @@ export default function App() {
             />
           )}
           {state.activeDomain === 'architecture' && (
-            <ArchitectureLab onRegisterSubject={handleRegisterSubject} />
+            <ArchitectureLab
+              onRegisterSubject={handleRegisterSubject}
+              onOpenRegistry={() => navigateDomain('registry')}
+            />
           )}
           {state.activeDomain === 'tokenizer' && <TokenizerLab />}
           {state.activeDomain === 'dataset' && (

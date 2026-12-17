@@ -1,7 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Copy, Check, Layers, PlusCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  Check,
+  Layers,
+  PlusCircle,
+  Fingerprint,
+  ArrowRight,
+} from 'lucide-react';
 import {
   ARCHITECTURE_PRESETS,
+  computeModelOwnersHash,
   createEngineeringSubjectFromArchitecture,
   estimateMemoryFootprint,
   generateMlxPlaybookCommand,
@@ -19,6 +29,7 @@ import type { EngineeringSubject } from '../engine/contracts';
 
 interface ArchitectureLabProps {
   onRegisterSubject: (subject: EngineeringSubject) => void;
+  onOpenRegistry?: () => void;
 }
 
 function formatParams(n: number): string {
@@ -27,17 +38,25 @@ function formatParams(n: number): string {
   return n.toLocaleString();
 }
 
-export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubject }) => {
-  const [config, setConfig] = useState<ArchitectureConfig>(ARCHITECTURE_PRESETS['qwen3-7b-bf16']);
+export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
+  onRegisterSubject,
+  onOpenRegistry,
+}) => {
+  const [config, setConfig] = useState<ArchitectureConfig>(ARCHITECTURE_PRESETS['gemma3-12b-bf16']);
   const [copiedCmd, setCopiedCmd] = useState(false);
-  const [registeredNotice, setRegisteredNotice] = useState<string | null>(null);
+  const [copiedOwnerHash, setCopiedOwnerHash] = useState(false);
+  const [createdSubject, setCreatedSubject] = useState<EngineeringSubject | null>(null);
 
   const validation = useMemo(() => validateArchitectureConfig(config), [config]);
   const memory = useMemo(() => estimateMemoryFootprint(config), [config]);
   const mlxCommand = useMemo(() => generateMlxPlaybookCommand(config, memory), [config, memory]);
+  const specHashPreview = useMemo(
+    () => computeModelOwnersHash(config, 'SEALED_AT_MODEL_GENERATION'),
+    [config]
+  );
 
   const update = <K extends keyof ArchitectureConfig>(key: K, val: ArchitectureConfig[K]) => {
-    setRegisteredNotice(null);
+    setCreatedSubject(null);
     setConfig((prev) => ({ ...prev, [key]: val }));
   };
 
@@ -45,15 +64,20 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
     if (!validation.valid) return;
     const subject = createEngineeringSubjectFromArchitecture(config, memory);
     onRegisterSubject(subject);
-    setRegisteredNotice(
-      `Registered "${subject.identity.name}" (${subject.id}) into Model Registry under ${subject.trustTier} tier.`
-    );
+    setCreatedSubject(subject);
+    setCopiedOwnerHash(false);
   };
 
   const handleCopyCommand = () => {
     navigator.clipboard?.writeText(mlxCommand).catch(() => {});
     setCopiedCmd(true);
     setTimeout(() => setCopiedCmd(false), 1800);
+  };
+
+  const handleCopyOwnerHash = (hash: string) => {
+    navigator.clipboard?.writeText(hash).catch(() => {});
+    setCopiedOwnerHash(true);
+    setTimeout(() => setCopiedOwnerHash(false), 1800);
   };
 
   // Visual memory bar proportions relative to 32 GB M5 or total peak
@@ -106,7 +130,7 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-400 disabled:cursor-not-allowed dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
         >
           <PlusCircle className="w-4 h-4" />
-          <span>Register Engineering Subject</span>
+          <span>Generate Model &amp; Owner&apos;s Hash</span>
         </button>
       </div>
 
@@ -122,7 +146,7 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
               key={key}
               type="button"
               onClick={() => {
-                setRegisteredNotice(null);
+                setCreatedSubject(null);
                 setConfig(preset);
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
@@ -137,13 +161,74 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
         })}
       </div>
 
-      {registeredNotice && (
+      {createdSubject && (
         <div
           role="status"
-          className="flex items-center gap-2.5 px-4 py-3 text-sm text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-lg"
+          className="px-4 py-3.5 text-sm text-emerald-900 dark:text-emerald-100 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-lg space-y-2.5"
         >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{registeredNotice}</span>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+              <span>
+                Generated &ldquo;{createdSubject.identity.name}&rdquo; ({createdSubject.id}) and
+                simultaneously minted its Owner&apos;s Hash under {createdSubject.trustTier} tier.
+              </span>
+            </div>
+            {onOpenRegistry && (
+              <button
+                type="button"
+                onClick={onOpenRegistry}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white rounded-md transition-colors shrink-0 self-start sm:self-auto"
+              >
+                <span>Inspect in Registry</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-emerald-200/80 dark:border-emerald-800/80 text-xs">
+            <div className="md:col-span-8 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-emerald-800 dark:text-emerald-300">
+                  Owner&apos;s Hash (Canonical Model SHA-256 · model.sha256 === ownersHash)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyOwnerHash(createdSubject.ownership.ownersHash)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 dark:text-emerald-300 hover:underline"
+                >
+                  {copiedOwnerHash ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedOwnerHash ? 'Copied' : "Copy Owner's Hash"}</span>
+                </button>
+              </div>
+              <div className="font-mono text-[11px] px-2.5 py-1.5 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-200 dark:border-emerald-900 text-slate-900 dark:text-emerald-200 break-all">
+                {createdSubject.ownership.ownersHash}
+              </div>
+            </div>
+            <div className="md:col-span-4 font-mono text-[11px] space-y-1 bg-white/60 dark:bg-slate-950/50 border border-emerald-200/80 dark:border-emerald-900 rounded px-2.5 py-1.5">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Owner ID: </span>
+                <span className="text-slate-900 dark:text-slate-100">
+                  {createdSubject.ownership.ownerId}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Co-generated: </span>
+                <span className="text-slate-900 dark:text-slate-100">
+                  {createdSubject.ownership.generatedAt}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400">Scheme: </span>
+                <span className="text-slate-900 dark:text-slate-100">
+                  {createdSubject.ownership.bindingScheme}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -192,6 +277,23 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
                 value={config.name}
                 onChange={(e) => update('name', e.target.value)}
                 className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="arch-owner-id"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Model Owner ID (Mints Owner&apos;s Hash)
+              </label>
+              <input
+                id="arch-owner-id"
+                type="text"
+                placeholder="owner@domain or key handle"
+                value={config.ownerId}
+                onChange={(e) => update('ownerId', e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
@@ -525,6 +627,32 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({ onRegisterSubj
               <div className="px-2 py-1.5 text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded">
                 LM Head {config.tieWordEmbeddings ? '(Tied)' : '(Untied)'}
               </div>
+            </div>
+          </div>
+
+          {/* Simultaneous Owner's Hash Genesis Binding Preview */}
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+                <Fingerprint className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                <span>Simultaneous Model &amp; Owner&apos;s Hash Binding</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                UMEP-OWNER-HASH-SHA256-v1
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Generating this model mints its canonical SHA-256 hash at the exact same timestamp as
+              the model itself. That hash is permanently bound to{' '}
+              <span className="font-mono text-slate-900 dark:text-slate-100">
+                {config.ownerId.trim() || '(owner required)'}
+              </span>{' '}
+              and recorded as the <strong className="font-semibold">Owner&apos;s Hash</strong> across
+              the weights artifact, LIN-001 lineage, and CAS-001 ledger.
+            </p>
+            <div className="px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all">
+              <span className="text-slate-500 dark:text-slate-400">Spec Preview Digest: </span>
+              {specHashPreview.ownersHash}
             </div>
           </div>
         </div>

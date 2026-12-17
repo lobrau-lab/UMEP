@@ -5,7 +5,7 @@ export type OperatingLevel = 'standard' | 'advanced' | 'research';
 
 export type TrustTier = 'core' | 'extensions' | 'research_laboratory';
 
-export type ComputeBackend = 'cuda' | 'metal_mlx' | 'cpu' | 'external';
+export type ComputeBackend = 'cuda' | 'metal_mlx' | 'apple_ane' | 'cpu' | 'external';
 
 export type SubjectKind =
   | 'neural_network'
@@ -30,7 +30,9 @@ export type ArtifactMaturity =
 export type JobOutcome =
   | 'QUEUED'
   | 'LEASED'
+  | 'WARMING_UP'
   | 'PROCESSING'
+  | 'VERIFYING'
   | 'AWAITING_REVIEW'
   | 'SUCCEEDED'
   | 'DONE_DEGRADED'
@@ -75,11 +77,22 @@ export interface EngineeringSubject {
   >;
   tokenizerSha256?: string;
   createdAt: string;
+  ownership: ModelOwnershipRecord;
   lineage: ArtifactProductionLineage;
+}
+
+export interface ModelOwnershipRecord {
+  ownerId: string;
+  ownersHash: string;
+  generatedAt: string;
+  bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1';
+  genesisPayloadDigest: string;
 }
 
 export interface ArtifactProductionLineage {
   artifactSha256: string;
+  ownersHash: string;
+  ownerId: string;
   producingCapabilityId: string;
   producingCapabilityVersion: string;
   operatorBundleSha256: string;
@@ -163,6 +176,8 @@ export interface CompatibilityEvidence {
     decodeTokensPerSec?: number;
     numericalError?: number;
     perplexityDeltaPct?: number;
+    aneDispatchRatio?: number;
+    fallbackOpCount?: number;
   };
   limitations: string[];
   verifiedAt: string;
@@ -274,6 +289,8 @@ export interface OperatorCapabilityBundle {
 export interface ArtifactCommitRecord {
   commitId: string;
   artifactSha256: string;
+  ownersHash?: string;
+  ownerId?: string;
   modelName: string;
   sizeBytes: number;
   commitState: 'PENDING_COMMIT' | 'STAGED_VERIFIED' | 'RENAMED_CAS' | 'COMMITTED' | 'GC_ELIGIBLE';
@@ -529,34 +546,42 @@ export const DOMAIN_MAPPINGS: DomainMapping[] = [
 export const HARDWARE_NODES: HardwareNodeProfile[] = [
   {
     id: 'macos_m5_air',
-    name: 'Apple M5 MacBook (32 GB Unified)',
-    role: 'Primary MLX LoRA / QLoRA / DoRA & 4-bit 14B–24B Local Training',
+    name: 'Apple M5 MacBook Air (32 GB Unified)',
+    role: 'Primary MLX GPU Training (LoRA/QLoRA/ANE-Prepare) + CoreML ANE (.mlmodelc) Verification',
     platform: 'macos',
     architecture: 'arm64',
     backend: 'metal_mlx',
-    osVersion: 'macOS 26.2 (Tahoe) · Metal 4 TensorOps NAX',
-    memoryLabel: '32 GB Unified (~24 GB default wired cap, 26 GB sysctl max)',
+    osVersion: 'macOS Tahoe · Metal/MLX GPU + Apple Neural Engine (ANE)',
+    memoryLabel: '32 GB Unified (~24 GB GPU cap; exclusive lease for aned compile)',
     totalMemoryGb: 32,
     effectiveGpuCeilingGb: 24,
     bandwidthGbPerSec: 153,
-    thermalProfile: 'Passive Air (~68% sustained after 5m, 35W->20W) / Active Pro fan option',
+    thermalProfile: 'Passive Air (~68% sustained after 5m); run aned compilation exclusively',
     sandboxDriver: 'macos_seatbelt',
     filesystemCloneMode: 'apfs_clone',
-    deviceNodes: ['AGXAccelerator', 'AppleEmbeddedGPU', 'IOSurfaceRootUserClient', 'MetalLeaseUDS'],
+    deviceNodes: [
+      'AGXAccelerator',
+      'AppleEmbeddedGPU',
+      'AppleNeuralEngine',
+      'AppleH11ANEInterface',
+      'IOSurfaceRootUserClient',
+      'com.apple.aned',
+      'com.apple.ane.compiler',
+    ],
     baseRuntimeHash: 'sha256:9f41c8e2b7a0d19e3c4b71a20e8d44f0',
     startupHooksAuditPassed: true,
     activeLeases: 1,
     maxConcurrentLeases: 1,
-    notes: 'Uses M5 GPU Neural Accelerators via MLX (requires macOS 26.2+). ANE (16-core, ~32 MB SRAM) is ignored for LLM backprop.',
+    notes: 'M5 GPU (Metal/MLX) runs fine-tuning & ANE QAT/palettization prep. ANE is a fixed-function FP16/INT8/palettized CoreML inference accelerator audited via MLComputePlan.',
   },
   {
     id: 'arch_rtx5070',
-    name: 'Arch Workstation (RTX 5070 12 GB)',
-    role: 'CUDA BF16 / QLoRA / Unsloth / FlashAttention-2 & Fast Eval',
+    name: 'Arch Workstation (RTX 5070 12 GB · Ryzen 7 7800X3D)',
+    role: 'CUDA BF16 / QLoRA / ANE-Prepare QAT & Fast Verification (sm_120)',
     platform: 'linux',
     architecture: 'x86_64',
     backend: 'cuda',
-    osVersion: 'Arch Linux 6.13 · CUDA 12.8 (sm_120 Blackwell)',
+    osVersion: 'Arch Linux · Ryzen 7 7800X3D · 64 GB RAM · CUDA 12.8+ (sm_120)',
     memoryLabel: '12 GB GDDR7 VRAM + 64 GB System RAM',
     totalMemoryGb: 12,
     effectiveGpuCeilingGb: 11.4,
@@ -564,22 +589,22 @@ export const HARDWARE_NODES: HardwareNodeProfile[] = [
     thermalProfile: 'Active dual-fan desktop cooling (sustained 250W TDP)',
     sandboxDriver: 'linux_bwrap_landlock_seccomp',
     filesystemCloneMode: 'btrfs_reflink',
-    deviceNodes: ['/dev/nvidia0', '/dev/nvidiactl', '/dev/nvidia-uvm', '/dev/nvidia-uvm-tools', '/dev/dri/renderD128'],
+    deviceNodes: ['/dev/nvidia0', '/dev/nvidiactl', '/dev/nvidia-uvm', '/dev/nvidia-uvm-tools', '/dev/shm (job-sized)'],
     baseRuntimeHash: 'sha256:4d19a0f8c31b22e77a1c08d59b12e4f1',
     startupHooksAuditPassed: true,
     activeLeases: 1,
     maxConcurrentLeases: 2,
-    notes: 'Device access scoped via bwrap + Landlock; seccomp blocks high-risk kernel syscalls only. Requires preflight UVM check.',
+    notes: 'Runs nvidia-modprobe -u -c=0 at host boot; isolated via bwrap + Landlock + seccomp-bpf. Supports ABI-001 WARMING_UP (<=180s) for sm_120 PTX JIT.',
   },
   {
     id: 'hp_slim_cpu',
     name: 'HP Slim Utility Node (32 GB RAM)',
-    role: 'CPU Dataset Ingestion, MinHash Deduplication, PII Audit & Tokenizer Builds',
+    role: 'CPU Dataset Ingestion, MinHash Deduplication, PII Audit & TOK-001 Tokenizer Builds',
     platform: 'linux',
     architecture: 'x86_64',
     backend: 'cpu',
-    osVersion: 'Linux 6.12 · Polars / PyArrow / HF Tokenizers',
-    memoryLabel: '32 GB DDR5 System RAM (CPU-only)',
+    osVersion: 'Linux · Polars / PyArrow / HF Tokenizers',
+    memoryLabel: '32 GB System RAM (CPU-only)',
     totalMemoryGb: 32,
     effectiveGpuCeilingGb: 0,
     bandwidthGbPerSec: 64,
@@ -591,63 +616,72 @@ export const HARDWARE_NODES: HardwareNodeProfile[] = [
     startupHooksAuditPassed: true,
     activeLeases: 1,
     maxConcurrentLeases: 4,
-    notes: 'Preferred target for CPU-bound Dataset Engineering & TOK-001 canonicalization without contending with GPU VRAM.',
+    notes: 'Preferred target for CPU-bound Dataset Engineering & TOK-001 64-byte aligned vocabulary pruning without contending with GPU VRAM.',
   },
 ];
 
 export const INITIAL_SUBJECTS: EngineeringSubject[] = [
   {
-    id: 'subj-qwen3-8b-bf16',
+    id: 'subj-gemma3-12b-bf16',
     subjectKind: 'neural_network',
     schemaVersion: '1.0.0',
     maturity: 'VALIDATED',
     trustTier: 'extensions',
     identity: {
-      name: 'Qwen3-8B-Instruct-Base',
+      name: 'Gemma-3-12B-IT-BF16',
       version: '1.0.0',
       architectureId: 'dense_transformer_gqa',
-      architectureVersion: '2.1.0',
-      family: 'Dense Transformer (GQA + RoPE + SwiGLU)',
+      architectureVersion: '3.0.0',
+      family: 'Google Gemma 3 (GQA + Sliding/Global Attn + GeGLU)',
     },
     artifacts: [
       {
         role: 'weights',
-        relativePath: 'cas/8b/model.safetensors',
+        relativePath: 'cas/gemma3-12b/model.safetensors',
         sha256: 'a81e7f42c90b11d4e21a09c5f83e7b21d6409a81f2c3e4d5b6a79801c2d3e4f5',
-        sizeBytes: 16_040_000_000,
+        sizeBytes: 24_360_000_000,
         format: 'safetensors',
       },
       {
         role: 'tokenizer',
-        relativePath: 'cas/8b/tokenizer.json',
+        relativePath: 'cas/gemma3-12b/tokenizer.json',
         sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-        sizeBytes: 11_420_000,
-        format: 'hf_tokenizers_bpe',
+        sizeBytes: 18_420_000,
+        format: 'sentencepiece_bpe',
       },
     ],
     resourceProfile: {
-      parameterCount: 8_030_000_000,
-      staticFootprintBytes: 16_051_420_000,
-      minimumVramBytes: 17_460_000_000,
-      minimumRamBytes: 20_000_000_000,
+      parameterCount: 12_180_000_000,
+      staticFootprintBytes: 24_378_420_000,
+      minimumVramBytes: 11_400_000_000,
+      minimumRamBytes: 26_000_000_000,
       supportedBackends: ['cuda', 'metal_mlx'],
     },
-    declaredCapabilities: ['inspect', 'finetune', 'quantize', 'convert', 'infer', 'vocab_prune'],
+    declaredCapabilities: ['inspect', 'finetune', 'ane_prepare', 'quantize', 'convert', 'infer', 'vocab_prune'],
     extensions: {
       'umep.transformer': {
-        schemaUri: 'cas://schemas/dense-transformer-2.1.schema.json',
-        payload: { numLayers: 36, hiddenDim: 4096, numHeads: 32, numKvHeads: 8, vocabSize: 151936 },
+        schemaUri: 'cas://schemas/gemma3-transformer-3.0.schema.json',
+        payload: { numLayers: 48, hiddenDim: 3840, numHeads: 16, numKvHeads: 8, vocabSize: 262144, nativeDtype: 'bf16' },
       },
     },
     tokenizerSha256: 'e3b0c44298fc1c149afbf4c8996fb924',
     createdAt: '2026-12-10T14:22:00Z',
+    ownership: {
+      ownerId: 'umep-owner@local',
+      ownersHash: 'a81e7f42c90b11d4e21a09c5f83e7b21d6409a81f2c3e4d5b6a79801c2d3e4f5',
+      generatedAt: '2026-12-10T14:22:00Z',
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: '4b92e1a0c7f3481d9a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081',
+    },
     lineage: {
       artifactSha256: 'a81e7f42c90b11d4e21a09c5f83e7b21d6409a81f2c3e4d5b6a79801c2d3e4f5',
-      producingCapabilityId: 'umep.import.hf_safetensors',
+      ownersHash: 'a81e7f42c90b11d4e21a09c5f83e7b21d6409a81f2c3e4d5b6a79801c2d3e4f5',
+      ownerId: 'umep-owner@local',
+      producingCapabilityId: 'umep.import.kaggle_gemma',
       producingCapabilityVersion: '1.2.0',
       operatorBundleSha256: 'b120e4a98f7c3312',
       runtimeEnvironmentHash: 'sha256:4d19a0f8c31b22e7',
-      sourceArtifactHashes: ['hf://Qwen/Qwen3-8B@main'],
+      sourceArtifactHashes: ['kaggle://google/gemma-3/pyTorch/gemma-3-12b-it'],
       jobId: 'job-001',
       leaseId: 'lease-001',
       fencingToken: 12,
@@ -655,50 +689,65 @@ export const INITIAL_SUBJECTS: EngineeringSubject[] = [
     },
   },
   {
-    id: 'subj-qwen3-14b-mlx4',
+    id: 'subj-gemma3-4b-ane-pal4',
     subjectKind: 'neural_network',
     schemaVersion: '1.0.0',
     maturity: 'APPROVED',
     trustTier: 'extensions',
     identity: {
-      name: 'Qwen3-14B-MLX-4bit',
+      name: 'Gemma-3-4B-IT-ANE-Pal4',
       version: '1.1.0',
-      architectureId: 'dense_transformer_gqa',
-      architectureVersion: '2.1.0',
-      family: 'Dense Transformer (MLX Affine 4-bit g64)',
+      architectureId: 'coreml_ane_palettized',
+      architectureVersion: '3.0.0',
+      family: 'Google Gemma 3 (.mlmodelc · 4-bit LUT · FP16 Clamped · MLState KV)',
     },
     artifacts: [
       {
         role: 'weights',
-        relativePath: 'cas/14b-mlx4/weights.safetensors',
+        relativePath: 'cas/gemma3-4b-ane/Gemma3_4B_Pal4.mlmodelc',
         sha256: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
-        sizeBytes: 8_420_000_000,
-        format: 'mlx_safetensors',
+        sizeBytes: 2_480_000_000,
+        format: 'mlmodelc',
       },
     ],
     resourceProfile: {
-      parameterCount: 14_770_000_000,
-      staticFootprintBytes: 8_420_000_000,
-      minimumVramBytes: 9_160_000_000,
-      minimumRamBytes: 14_500_000_000,
-      supportedBackends: ['metal_mlx'],
+      parameterCount: 4_300_000_000,
+      staticFootprintBytes: 2_480_000_000,
+      minimumVramBytes: 3_400_000_000,
+      minimumRamBytes: 6_200_000_000,
+      supportedBackends: ['apple_ane', 'metal_mlx'],
     },
-    declaredCapabilities: ['inspect', 'finetune', 'infer', 'speculative_target'],
+    declaredCapabilities: ['inspect', 'infer', 'verify_mlcomputeplan'],
     extensions: {
-      'umep.mlx_quant': {
-        schemaUri: 'cas://schemas/mlx-affine-quant-1.0.schema.json',
-        payload: { bits: 4, groupSize: 64, unquantizedEmbeddings: true },
+      'umep.coreml_ane': {
+        schemaUri: 'cas://schemas/coreml-ane-1.0.schema.json',
+        payload: {
+          palettizationBits: 4,
+          fp16Clamped: true,
+          statefulMlStateKv: true,
+          staticBuckets: [128, 512, 1024, 2048],
+          aneDispatchRatio: 0.964,
+        },
       },
     },
     tokenizerSha256: 'e3b0c44298fc1c149afbf4c8996fb924',
     createdAt: '2026-12-12T09:10:00Z',
+    ownership: {
+      ownerId: 'umep-owner@local',
+      ownersHash: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
+      generatedAt: '2026-12-12T09:10:00Z',
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: '8e11d3a4b5c67890123456789abcdef0123456789abcdef0123456789abcdef0',
+    },
     lineage: {
       artifactSha256: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
-      producingCapabilityId: 'umep.quant.mlx_affine',
-      producingCapabilityVersion: '0.24.2',
+      ownersHash: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
+      ownerId: 'umep-owner@local',
+      producingCapabilityId: 'umep.conversion.coreml_ane',
+      producingCapabilityVersion: '8.2.0',
       operatorBundleSha256: 'c908f1b24a6e7741',
       runtimeEnvironmentHash: 'sha256:9f41c8e2b7a0d19e',
-      sourceArtifactHashes: ['a81e7f42c90b11d4e21a09c5f83e7b21'],
+      sourceArtifactHashes: ['kaggle://google/gemma-3/pyTorch/gemma-3-4b-it'],
       jobId: 'job-004',
       leaseId: 'lease-019',
       fencingToken: 28,
@@ -706,35 +755,35 @@ export const INITIAL_SUBJECTS: EngineeringSubject[] = [
     },
   },
   {
-    id: 'subj-delta-22b-q4',
+    id: 'subj-gpt-oss-20b-mlx4',
     subjectKind: 'neural_network',
     schemaVersion: '1.0.0',
     maturity: 'OPTIMIZED',
     trustTier: 'extensions',
     identity: {
-      name: 'Codestral-22B-MLX-4bit',
+      name: 'gpt-oss:20b-MLX-4bit',
       version: '1.0.2',
-      architectureId: 'dense_transformer_gqa',
+      architectureId: 'moe_transformer_gqa',
       architectureVersion: '2.1.0',
-      family: 'Dense Code Transformer (13.2 GB 4-bit)',
+      family: 'Approved Teacher/Baseline MoE (11.8 GB 4-bit MLX)',
     },
     artifacts: [
       {
         role: 'weights',
-        relativePath: 'cas/22b-mlx4/model.safetensors',
+        relativePath: 'cas/gpt-oss-20b-mlx4/model.safetensors',
         sha256: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
-        sizeBytes: 13_220_000_000,
+        sizeBytes: 11_840_000_000,
         format: 'mlx_safetensors',
       },
     ],
     resourceProfile: {
-      parameterCount: 22_250_000_000,
-      staticFootprintBytes: 13_220_000_000,
-      minimumVramBytes: 17_970_000_000,
-      minimumRamBytes: 20_340_000_000,
+      parameterCount: 20_910_000_000,
+      staticFootprintBytes: 11_840_000_000,
+      minimumVramBytes: 16_920_000_000,
+      minimumRamBytes: 19_400_000_000,
       supportedBackends: ['metal_mlx', 'cuda'],
     },
-    declaredCapabilities: ['inspect', 'finetune', 'infer', 'vocab_prune'],
+    declaredCapabilities: ['inspect', 'finetune', 'distill_teacher', 'infer', 'vocab_prune'],
     extensions: {
       'umep.mlx_quant': {
         schemaUri: 'cas://schemas/mlx-affine-quant-1.0.schema.json',
@@ -742,13 +791,22 @@ export const INITIAL_SUBJECTS: EngineeringSubject[] = [
       },
     },
     createdAt: '2026-12-14T16:45:00Z',
+    ownership: {
+      ownerId: 'umep-owner@local',
+      ownersHash: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
+      generatedAt: '2026-12-14T16:45:00Z',
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: '2c7a9f10b8d6e4c2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a',
+    },
     lineage: {
       artifactSha256: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
+      ownersHash: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
+      ownerId: 'umep-owner@local',
       producingCapabilityId: 'umep.quant.mlx_affine',
       producingCapabilityVersion: '0.24.2',
       operatorBundleSha256: 'c908f1b24a6e7741',
       runtimeEnvironmentHash: 'sha256:9f41c8e2b7a0d19e',
-      sourceArtifactHashes: ['hf://mistralai/Codestral-22B-v0.1'],
+      sourceArtifactHashes: ['cas://approved/gpt-oss-20b-bf16'],
       jobId: 'job-011',
       leaseId: 'lease-041',
       fencingToken: 44,
@@ -792,8 +850,17 @@ export const INITIAL_SUBJECTS: EngineeringSubject[] = [
       },
     },
     createdAt: '2026-12-15T20:15:00Z',
+    ownership: {
+      ownerId: 'research-lab@local',
+      ownersHash: '7712fe90a43c88b2e51d60a9c34f7b18e9204c51a6b7d8e9f0a1b2c3d4e5f607',
+      generatedAt: '2026-12-15T20:15:00Z',
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: '9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6',
+    },
     lineage: {
       artifactSha256: '7712fe90a43c88b2e51d60a9c34f7b18e9204c51a6b7d8e9f0a1b2c3d4e5f607',
+      ownersHash: '7712fe90a43c88b2e51d60a9c34f7b18e9204c51a6b7d8e9f0a1b2c3d4e5f607',
+      ownerId: 'research-lab@local',
       producingCapabilityId: 'research.deltanet_trainer',
       producingCapabilityVersion: '0.3.0-exp',
       operatorBundleSha256: 'e014d9a72c8b5519',
@@ -946,9 +1013,9 @@ export const INITIAL_OPERATOR_BUNDLES: OperatorCapabilityBundle[] = [
       },
     ],
     linkedWeightArtifacts: [
-      { artifactSha256: 'a81e7f42c90b11d4', modelName: 'Qwen3-8B-Instruct-Base', sizeGb: 16.04, format: 'safetensors' },
-      { artifactSha256: 'c42d9a18e55b77c3', modelName: 'Qwen3-14B-MLX-4bit', sizeGb: 8.42, format: 'mlx_safetensors' },
-      { artifactSha256: 'f19a8c33d72e44b1', modelName: 'Codestral-22B-MLX-4bit', sizeGb: 13.22, format: 'mlx_safetensors' },
+      { artifactSha256: 'a81e7f42c90b11d4', modelName: 'Gemma-3-12B-IT-BF16', sizeGb: 24.36, format: 'safetensors' },
+      { artifactSha256: 'c42d9a18e55b77c3', modelName: 'Gemma-3-4B-IT-ANE-Pal4', sizeGb: 2.48, format: 'mlmodelc' },
+      { artifactSha256: 'f19a8c33d72e44b1', modelName: 'gpt-oss:20b-MLX-4bit', sizeGb: 11.84, format: 'mlx_safetensors' },
     ],
   },
   {
@@ -1012,9 +1079,11 @@ export const INITIAL_UNKNOWN_CAPABILITIES: UnknownCapabilityEntry[] = [
 export const INITIAL_COMMITS: ArtifactCommitRecord[] = [
   {
     commitId: 'cmt-104',
-    artifactSha256: 'c42d9a18e55b77c3d10f92a6b84c2e11',
-    modelName: 'Qwen3-14B-MLX-4bit',
-    sizeBytes: 8_420_000_000,
+    artifactSha256: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
+    ownersHash: 'c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123d4e5f6a7',
+    ownerId: 'umep-owner@local',
+    modelName: 'Gemma-3-4B-IT-ANE-Pal4 (.mlmodelc)',
+    sizeBytes: 2_480_000_000,
     commitState: 'COMMITTED',
     stagingDirPath: '~/umep/cas/.staging/lease-019',
     casTargetPath: '~/umep/cas/objects/c4/2d9a18e55b77c3',
@@ -1025,8 +1094,10 @@ export const INITIAL_COMMITS: ArtifactCommitRecord[] = [
   },
   {
     commitId: 'cmt-105',
-    artifactSha256: 'f19a8c33d72e44b1a60c89e2f51d3a77',
-    modelName: 'Codestral-22B-MLX-4bit-DoRA-ckpt400',
+    artifactSha256: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
+    ownersHash: 'f19a8c33d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012a3b4c5d6',
+    ownerId: 'umep-owner@local',
+    modelName: 'gpt-oss:20b-MLX-4bit-DoRA-ckpt400',
     sizeBytes: 184_000_000,
     commitState: 'PENDING_COMMIT',
     stagingDirPath: '~/umep/cas/.staging/lease-068',
@@ -1040,10 +1111,10 @@ export const INITIAL_COMMITS: ArtifactCommitRecord[] = [
 export const INITIAL_JOBS: JobLeaseRecord[] = [
   {
     jobId: 'job-209',
-    title: 'Codestral-22B-MLX-4bit DoRA SFT (r=16, --grad-checkpoint)',
+    title: 'Gemma-3-12B-IT ANE-Prepare QAT (4-bit LUT + FP16 Clamp, M5 GPU)',
     domain: '04. Training Lab',
-    method: 'DoRA (MLX 4-bit QLoRA)',
-    modelName: 'Codestral-22B-MLX-4bit',
+    method: 'ANE-Prepare QAT (Metal/MLX GPU)',
+    modelName: 'Gemma-3-12B-IT-BF16',
     trustTier: 'extensions',
     nodeId: 'macos_m5_air',
     leaseId: 'lease-068',
@@ -1054,45 +1125,64 @@ export const INITIAL_JOBS: JobLeaseRecord[] = [
     loss: 0.842,
     tokensPerSec: 194,
     peakMemoryGb: 17.97,
-    telemetryFile: 'runs/job-209/step_metrics.jsonl',
+    telemetryFile: 'runs/job-209/metrics.jsonl',
     checkpointStatus: 'verified_staged',
   },
   {
     jobId: 'job-210',
-    title: 'Qwen3-8B CUDA 4K->32K Context Envelope Verification',
-    domain: '08. Evaluation & Graph',
-    method: 'COMP-001 Verification Suite',
-    modelName: 'Qwen3-8B-Instruct-Base',
+    title: 'Gemma-3-4B CoreML .mlmodelc aned Compilation + MLComputePlan Audit',
+    domain: '07. Optimization Lab',
+    method: 'CoreML / MIL Lowering (ABI-001 Warmup)',
+    modelName: 'Gemma-3-4B-IT-ANE-Pal4',
     trustTier: 'extensions',
-    nodeId: 'arch_rtx5070',
+    nodeId: 'macos_m5_air',
     leaseId: 'lease-069',
     fencingToken: 75,
+    outcome: 'WARMING_UP',
+    currentStep: 92,
+    totalSteps: 180,
+    loss: 0,
+    tokensPerSec: 0,
+    peakMemoryGb: 6.8,
+    telemetryFile: 'runs/job-210/aned_compile.jsonl',
+    checkpointStatus: 'none',
+  },
+  {
+    jobId: 'job-211',
+    title: 'Gemma-3-12B CUDA 4K->32K Context Envelope Verification (sm_120)',
+    domain: '08. Evaluation & Graph',
+    method: 'COMP-001 Verification Suite',
+    modelName: 'Gemma-3-12B-IT-BF16',
+    trustTier: 'extensions',
+    nodeId: 'arch_rtx5070',
+    leaseId: 'lease-070',
+    fencingToken: 76,
     outcome: 'AWAITING_REVIEW',
     currentStep: 256,
     totalSteps: 256,
     loss: 0,
     tokensPerSec: 112,
     peakMemoryGb: 11.2,
-    telemetryFile: 'runs/job-210/eval_metrics.jsonl',
+    telemetryFile: 'runs/job-211/eval_metrics.jsonl',
     checkpointStatus: 'none',
   },
   {
-    jobId: 'job-211',
-    title: 'Gated-DeltaNet-3B Recurrent Kernel Sandbox Benchmark',
+    jobId: 'job-212',
+    title: 'Experimental MIL/ANE Custom Lowering Prototype (Quarantined)',
     domain: '11. Security & Promotion',
     method: 'ISOLATED_BENCHMARK',
     modelName: 'Gated-DeltaNet-3B-Recurrent',
     trustTier: 'research_laboratory',
     nodeId: 'macos_m5_air',
-    leaseId: 'lease-070',
-    fencingToken: 76,
+    leaseId: 'lease-071',
+    fencingToken: 77,
     outcome: 'QUEUED',
     currentStep: 0,
     totalSteps: 128,
     loss: 0,
     tokensPerSec: 0,
     peakMemoryGb: 7.8,
-    telemetryFile: 'runs/job-211/sandbox_probe.jsonl',
+    telemetryFile: 'runs/job-212/sandbox_probe.jsonl',
     checkpointStatus: 'none',
   },
 ];
@@ -1101,11 +1191,11 @@ export const INITIAL_PIPELINE_NODES: PipelineNode[] = [
   {
     id: 'pn-1',
     domainId: '01',
-    label: 'Import Model Artifact',
+    label: 'Import Approved Model',
     category: 'input',
     status: 'passed',
-    engineId: 'umep.import.safetensors',
-    summary: 'Codestral-22B-MLX-4bit · SHA-256 verified',
+    engineId: 'umep.import.kaggle_gemma',
+    summary: 'Gemma-3-12B-IT-BF16 · Owner\'s Hash SHA-256 verified',
   },
   {
     id: 'pn-2',
@@ -1119,38 +1209,38 @@ export const INITIAL_PIPELINE_NODES: PipelineNode[] = [
   {
     id: 'pn-3',
     domainId: '02',
-    label: 'TOK-001 Semantics Audit',
+    label: 'TOK-001 Aligned Audit',
     category: 'tokenizer',
     status: 'passed',
     engineId: 'umep.tokenizer.canonicalizer',
-    summary: '8 component digests verified · Byte fallback intact',
+    summary: '8 digests verified · V\' padded to multiple of 64 (ANE tile aligned)',
   },
   {
     id: 'pn-4',
     domainId: '04',
-    label: 'MLX DoRA Training',
+    label: 'ANE-Prepare QAT (GPU)',
     category: 'training',
     status: 'running',
-    engineId: 'umep.train.mlx_lm_lora',
-    summary: 'M5 32 GB · --grad-checkpoint · Peak 17.97 GB',
+    engineId: 'umep.train.ane_prepare',
+    summary: 'M5 Metal GPU · 4-bit LUT + FP16 clamp (±65,504)',
   },
   {
     id: 'pn-5',
+    domainId: '07',
+    label: 'CoreML .mlmodelc & Plan',
+    category: 'conversion',
+    status: 'idle',
+    engineId: 'umep.conversion.coreml_ane',
+    summary: 'MLState KV + static buckets · MLComputePlan ANE audit',
+  },
+  {
+    id: 'pn-6',
     domainId: '08',
     label: 'Independent Eval Worker',
     category: 'evaluation',
     status: 'idle',
     engineId: 'umep.eval.frozen_suite',
-    summary: 'REP-001 policy · Perplexity + Unit-test pass rate',
-  },
-  {
-    id: 'pn-6',
-    domainId: '07',
-    label: '3-Stage Pareto Funnel',
-    category: 'optimization',
-    status: 'idle',
-    engineId: 'umep.opt.pareto_funnel',
-    summary: 'Target <= 16 GB · Max PPL regression 15%',
+    summary: 'COMP-001 apple_ane edge · KL-div & finite logit check',
   },
   {
     id: 'pn-7',
@@ -1168,6 +1258,6 @@ export const INITIAL_PIPELINE_NODES: PipelineNode[] = [
     category: 'deployment',
     status: 'idle',
     engineId: 'evrd.verify_adapter',
-    summary: 'Hands off validated artifact to evrd serving plane',
+    summary: 'Hands off validated artifact to evrd (127.0.0.1:8080/v1)',
   },
 ];

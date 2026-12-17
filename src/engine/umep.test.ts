@@ -5,7 +5,11 @@ import {
   validateArchitectureConfig,
   estimateMemoryFootprint,
   generateMlxPlaybookCommand,
+  createEngineeringSubjectFromArchitecture,
+  computeModelOwnersHash,
+  verifyModelOwnersHash,
 } from './architecture';
+import { INITIAL_SUBJECTS } from './contracts';
 import {
   createSeedTokenizerSemantics,
   validateSpeculativePair,
@@ -354,4 +358,64 @@ test('MLX 2/3/4/8-bit affine group-size quantization models scale/bias overhead 
   assert.ok(cli.includes('--q-group-size 32'));
   assert.ok(cli.includes('--quantize-embeddings'));
 });
+
+test("Model Owner's Hash is co-generated at model creation time as the model's canonical SHA-256 hash", () => {
+  const cfg = {
+    ...ARCHITECTURE_PRESETS['qwen3-7b-bf16'],
+    name: 'UMEP-Genesis-7B',
+    ownerId: 'lordlobrau@gmail.com',
+  };
+  const mem = estimateMemoryFootprint(cfg);
+  const ts = '2026-12-16T11:55:00.000Z';
+
+  const subject = createEngineeringSubjectFromArchitecture(cfg, mem, ts);
+  const expected = computeModelOwnersHash(cfg, ts);
+
+  // Valid 64-char SHA-256 hex digest
+  assert.match(subject.ownership.ownersHash, /^[a-f0-9]{64}$/);
+  assert.equal(subject.ownership.ownersHash, expected.ownersHash);
+
+  // Model's primary artifact hash and LIN-001 lineage hash ARE the Owner's Hash
+  const weightsArtifact = subject.artifacts.find((a) => a.role === 'weights');
+  assert.ok(weightsArtifact);
+  assert.equal(weightsArtifact.sha256, subject.ownership.ownersHash);
+  assert.equal(subject.lineage.artifactSha256, subject.ownership.ownersHash);
+  assert.equal(subject.lineage.ownersHash, subject.ownership.ownersHash);
+  assert.equal(subject.lineage.ownerId, 'lordlobrau@gmail.com');
+
+  // Co-generated at the exact same timestamp as the model
+  assert.equal(subject.createdAt, ts);
+  assert.equal(subject.ownership.generatedAt, ts);
+  assert.equal(subject.lineage.producedAt, ts);
+
+  // Changing ownerId mints a completely different Owner's Hash
+  const otherOwnerSubject = createEngineeringSubjectFromArchitecture(
+    { ...cfg, ownerId: 'other-lab@local' },
+    mem,
+    ts
+  );
+  assert.notEqual(otherOwnerSubject.ownership.ownersHash, subject.ownership.ownersHash);
+
+  // Empty ownerId blocks generation
+  const emptyOwnerValidation = validateArchitectureConfig({ ...cfg, ownerId: '   ' });
+  assert.equal(emptyOwnerValidation.valid, false);
+  assert.ok(emptyOwnerValidation.errors.some((e) => e.includes("Owner's Hash")));
+
+  // Verification passes on newly created model and all seed subjects
+  assert.equal(verifyModelOwnersHash(subject).valid, true);
+  for (const seed of INITIAL_SUBJECTS) {
+    assert.equal(verifyModelOwnersHash(seed).valid, true, `Seed subject ${seed.id} failed Owner's Hash check`);
+  }
+
+  // Tampering with model hash so it diverges from ownersHash fails verification
+  const tampered = {
+    ...subject,
+    lineage: {
+      ...subject.lineage,
+      artifactSha256: '0'.repeat(64),
+    },
+  };
+  assert.equal(verifyModelOwnersHash(tampered).valid, false);
+});
+
 

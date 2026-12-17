@@ -146,7 +146,8 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
                 className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
               >
                 <option value="cuda">cuda (Arch RTX 5070)</option>
-                <option value="metal_mlx">metal_mlx (Apple M5)</option>
+                <option value="metal_mlx">metal_mlx (Apple M5 GPU)</option>
+                <option value="apple_ane">apple_ane (Apple M5 Neural Engine)</option>
                 <option value="cpu">cpu (HP Slim)</option>
               </select>
             </div>
@@ -165,6 +166,7 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
               >
                 <option value="int4">int4</option>
                 <option value="affine_4bit">affine_4bit</option>
+                <option value="palettized_4bit_fp16">palettized_4bit_fp16</option>
                 <option value="bf16">bf16</option>
               </select>
             </div>
@@ -292,7 +294,7 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
           <div className="p-3 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded text-slate-600 dark:text-slate-400 flex items-start gap-2">
             <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-slate-500" />
             <span>
-              Try setting Context Length to <strong className="text-slate-800 dark:text-slate-200">32,768</strong> on Qwen3-8B CUDA (tested only at 4,096) or switching Backend to <strong className="text-slate-800 dark:text-slate-200">metal_mlx</strong> to observe strict COMP-001 envelope and cross-backend enforcement.
+              Try setting Context Length to <strong className="text-slate-800 dark:text-slate-200">32,768</strong> on Gemma-3-12B-IT-BF16 CUDA (tested only at 4,096) or querying <strong className="text-slate-800 dark:text-slate-200">Gemma-3-4B-IT-ANE-Pal4</strong> on <strong className="text-slate-800 dark:text-slate-200">apple_ane</strong> with <strong className="text-slate-800 dark:text-slate-200">palettized_4bit_fp16</strong> to verify strict COMP-001 backend and ANE dispatch isolation.
             </span>
           </div>
         </div>
@@ -340,6 +342,12 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
                       {ev.environment.invalidationKeys.runtimeName}{' '}
                       {ev.environment.invalidationKeys.runtimeVersion}
                     </div>
+                    {ev.measurements.aneDispatchRatio !== undefined && (
+                      <div className="text-emerald-700 dark:text-emerald-400">
+                        ANE {(ev.measurements.aneDispatchRatio * 100).toFixed(1)}% ·{' '}
+                        {ev.measurements.fallbackOpCount ?? 0} CPU fallback ops
+                      </div>
+                    )}
                   </td>
                   <td className="px-3 py-3 font-mono tabular-nums text-slate-700 dark:text-slate-300">
                     ≤{ev.applicability.maxContextLength.toLocaleString()} ctx · b≤

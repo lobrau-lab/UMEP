@@ -7,12 +7,16 @@ import {
   ShieldAlert,
   Play,
   RefreshCw,
+  Fingerprint,
+  Copy,
+  Check,
 } from 'lucide-react';
 import type {
   ArtifactCommitRecord,
   EngineeringSubject,
   PipelineNode,
 } from '../engine/contracts';
+import { verifyModelOwnersHash } from '../engine/architecture';
 
 interface RegistryPipelineLabProps {
   subjects: EngineeringSubject[];
@@ -36,16 +40,29 @@ export const RegistryPipelineLab: React.FC<RegistryPipelineLabProps> = ({
   const [search, setSearch] = useState('');
   const [selectedSubjectId, setSelectedSubjectId] = useState(subjects[0]?.id ?? '');
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  const [copiedHashId, setCopiedHashId] = useState<string | null>(null);
 
+  const q = search.toLowerCase();
   const filteredSubjects = subjects.filter(
     (s) =>
-      s.identity.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.identity.family.toLowerCase().includes(search.toLowerCase()) ||
-      s.maturity.toLowerCase().includes(search.toLowerCase())
+      s.identity.name.toLowerCase().includes(q) ||
+      s.identity.family.toLowerCase().includes(q) ||
+      s.maturity.toLowerCase().includes(q) ||
+      s.ownership.ownerId.toLowerCase().includes(q) ||
+      s.ownership.ownersHash.toLowerCase().includes(q)
   );
 
   const selectedSubject =
     subjects.find((s) => s.id === selectedSubjectId) ?? filteredSubjects[0] ?? subjects[0];
+  const ownersHashVerification = selectedSubject
+    ? verifyModelOwnersHash(selectedSubject)
+    : null;
+
+  const handleCopyOwnersHash = (subject: EngineeringSubject) => {
+    navigator.clipboard?.writeText(subject.ownership.ownersHash).catch(() => {});
+    setCopiedHashId(subject.id);
+    setTimeout(() => setCopiedHashId(null), 1800);
+  };
 
   return (
     <div className="space-y-6">
@@ -76,10 +93,10 @@ export const RegistryPipelineLab: React.FC<RegistryPipelineLabProps> = ({
             <input
               type="search"
               aria-label="Filter registered subjects"
-              placeholder="Filter subjects..."
+              placeholder="Filter name, owner, or hash..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 w-full sm:w-52"
+              className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 w-full sm:w-60"
             />
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -104,6 +121,13 @@ export const RegistryPipelineLab: React.FC<RegistryPipelineLabProps> = ({
                     <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
                       {s.identity.family} · {((s.resourceProfile.parameterCount ?? 0) / 1e9).toFixed(2)}B ·{' '}
                       {s.trustTier}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-blue-700 dark:text-blue-400 font-medium">
+                        Owner&apos;s Hash: {s.ownership.ownersHash.slice(0, 16)}…
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span>Owner: {s.ownership.ownerId}</span>
                     </div>
                   </button>
                   <div className="flex items-center gap-3 shrink-0">
@@ -150,29 +174,85 @@ export const RegistryPipelineLab: React.FC<RegistryPipelineLabProps> = ({
             </span>
           </div>
           {selectedSubject ? (
-            <div className="space-y-2.5 text-xs">
+            <div className="space-y-3 text-xs">
               <div>
                 <div className="text-slate-500 dark:text-slate-400">Subject Identity</div>
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
                   {selectedSubject.identity.name} v{selectedSubject.identity.version}
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div>
+
+              {/* Owner's Hash Verification Callout */}
+              <div className="p-3 rounded-md bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-200">
+                    <Fingerprint className="w-3.5 h-3.5 shrink-0" />
+                    <span>Owner&apos;s Hash (Canonical Model Hash)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyOwnersHash(selectedSubject)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:underline shrink-0"
+                  >
+                    {copiedHashId === selectedSubject.id ? (
+                      <Check className="w-3 h-3" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedHashId === selectedSubject.id ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <div className="font-mono text-[11px] text-slate-900 dark:text-slate-100 bg-white/80 dark:bg-slate-950/70 border border-blue-200/80 dark:border-blue-900 rounded px-2.5 py-1.5 break-all">
+                  {selectedSubject.ownership.ownersHash}
+                </div>
+                <div className="space-y-1 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                  <div className="truncate">
+                    <span className="text-slate-500 dark:text-slate-400">Owner: </span>
+                    {selectedSubject.ownership.ownerId}
+                  </div>
+                  <div className="truncate">
+                    <span className="text-slate-500 dark:text-slate-400">Minted: </span>
+                    {selectedSubject.ownership.generatedAt}
+                  </div>
+                </div>
+                {ownersHashVerification && (
+                  <div className="pt-1.5 border-t border-blue-200/70 dark:border-blue-900/70 space-y-1">
+                    <div
+                      className={`text-[11px] font-semibold flex items-center gap-1.5 ${
+                        ownersHashVerification.valid
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-700 dark:text-red-400'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {ownersHashVerification.valid
+                          ? "Owner's Hash Verified · Co-generated with Model (model.sha256 === ownersHash)"
+                          : "Owner's Hash Integrity Mismatch Detected"}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-[11px]">
+                <div className="min-w-0">
                   <div className="font-sans text-slate-500 dark:text-slate-400">Producing Capability</div>
-                  <div className="text-slate-800 dark:text-slate-200">
+                  <div className="text-slate-800 dark:text-slate-200 break-all">
                     {selectedSubject.lineage.producingCapabilityId}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="font-sans text-slate-500 dark:text-slate-400">Lease / Fence</div>
-                  <div className="text-slate-800 dark:text-slate-200">
+                  <div className="text-slate-800 dark:text-slate-200 break-all">
                     {selectedSubject.lineage.leaseId} · #{selectedSubject.lineage.fencingToken}
                   </div>
                 </div>
               </div>
               <div className="font-mono text-[11px] space-y-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded p-3 text-slate-700 dark:text-slate-300 break-all">
-                <div>artifactSha256: {selectedSubject.lineage.artifactSha256.slice(0, 32)}...</div>
+                <div>ownersHash: {selectedSubject.lineage.ownersHash}</div>
+                <div>artifactSha256: {selectedSubject.lineage.artifactSha256}</div>
+                <div>ownerId: {selectedSubject.lineage.ownerId}</div>
                 <div>operatorBundleSha256: {selectedSubject.lineage.operatorBundleSha256}</div>
                 <div>runtimeEnvHash: {selectedSubject.lineage.runtimeEnvironmentHash}</div>
                 <div>sources: {selectedSubject.lineage.sourceArtifactHashes.join(', ')}</div>
@@ -237,6 +317,10 @@ export const RegistryPipelineLab: React.FC<RegistryPipelineLabProps> = ({
                 <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                   {c.commitId} · {c.stagingDirPath} → {c.casTargetPath} · Same Mount:{' '}
                   {c.sameFilesystemMount ? 'YES (atomic rename)' : 'NO'}
+                </div>
+                <div className="font-mono text-[11px] text-blue-700 dark:text-blue-400">
+                  Owner&apos;s Hash: {(c.ownersHash ?? c.artifactSha256).slice(0, 24)}…
+                  {c.ownerId ? ` · Owner: ${c.ownerId}` : ''}
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">

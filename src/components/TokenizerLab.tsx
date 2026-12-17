@@ -39,7 +39,7 @@ export const TokenizerLab: React.FC = () => {
       // Coordinated pruning produces bit-identical canonical semantics on both target and draft
       return {
         ...seed.draftAligned,
-        modelName: 'Qwen3-0.6B-Draft (Coordinated Prune Synced)',
+        modelName: 'Gemma-3-1B-Draft (Coordinated Prune Synced)',
         logicalVocabSize: pruning.retainedVocabSize,
         physicalEmbeddingRows: pruning.retainedVocabSize,
         componentDigests: {
@@ -60,7 +60,7 @@ export const TokenizerLab: React.FC = () => {
     // Tampered canonical hash test: component changed, old hash maliciously kept
     return {
       ...seed.draftAligned,
-      modelName: 'Qwen3-0.6B-Draft (Tampered Hash Attack)',
+      modelName: 'Gemma-3-1B-Draft (Tampered Hash Attack)',
       componentDigests: {
         ...seed.draftAligned.componentDigests,
         vocabMappingSha256: sha256Hex('tampered-vocab-mapping-rows'),
@@ -251,7 +251,7 @@ export const TokenizerLab: React.FC = () => {
               <div>Special / Chat: {pruning.invariants.specialTokensIntact ? 'Intact' : 'Broken'}</div>
               <div>Code Syntax: {pruning.invariants.codeSyntaxIntact ? 'Intact' : 'Broken'}</div>
               <div>BPE Merge Closure: {pruning.invariants.mergeDependenciesResolved ? 'Protected' : 'Failed'}</div>
-              <div>Padding Policy: physical_only</div>
+              <div>ANE 64-Byte Pad: {pruning.invariants.alignedToMultiple64 ? 'V\' % 64 = 0 (Aligned)' : 'Unaligned'}</div>
             </div>
           </div>
 
@@ -330,10 +330,10 @@ export const TokenizerLab: React.FC = () => {
               className="w-full px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 disabled:opacity-60"
             >
               <option value="postproc_drift">
-                Qwen3-0.6B-Draft (Auto-BOS Post-Processor Drift)
+                Gemma-3-1B-Draft (Auto-BOS Post-Processor Drift)
               </option>
               <option value="aligned">
-                Qwen3-0.6B-Draft (Canonical Aligned · Different Raw File Hash)
+                Gemma-3-1B-Draft (Canonical Aligned · Different Raw File Hash)
               </option>
               <option value="tampered">
                 Adversarial Test: Tampered Vocab with Copied Canonical Hash

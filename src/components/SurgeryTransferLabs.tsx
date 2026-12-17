@@ -533,7 +533,7 @@ export const KnowledgeTransferLab: React.FC<KnowledgeTransferLabProps> = ({ subj
                 <span>
                   Direct KL-logit distillation requires identical canonical TOK-001 vocabulary mappings.
                   Switch to Text-Level Synthetic Supervision or select a teacher/student pair sharing
-                  canonicalSemanticsSha256 (e.g., Qwen3-14B-MLX-4bit &amp; Qwen3-8B-Instruct-Base).
+                  canonicalSemanticsSha256 (e.g., Gemma-3-12B-IT-BF16 &amp; Gemma-3-4B-IT-ANE-Pal4).
                 </span>
               </div>
             ) : (

@@ -189,6 +189,7 @@ export interface PruningSimulationResult {
   }>;
   invariants: {
     contiguousIds: boolean;
+    alignedToMultiple64: boolean;
     byteFallbacksIntact: boolean;
     specialTokensIntact: boolean;
     codeSyntaxIntact: boolean;
@@ -226,10 +227,12 @@ export function simulateVocabularyPruning(params: {
 }): PruningSimulationResult {
   const { originalVocabSize, hiddenDim, tiedEmbeddings, bytesPerWeight, mode, baseSemantics } = params;
 
-  // Deterministic scale factors reflecting real multilingual BPE models (e.g. Qwen3 151,936 vocab)
+  // Deterministic scale factors reflecting multilingual vocab pruning padded to a multiple of 64 for ANE & tensor-core tile alignment
   const removalFraction = mode === 'audit' ? 0 : mode === 'conservative' ? 0.18 : 0.31;
-  const removedCount = Math.round(originalVocabSize * removalFraction);
-  const retainedVocabSize = originalVocabSize - removedCount;
+  const rawRetained = Math.max(256, originalVocabSize - Math.round(originalVocabSize * removalFraction));
+  const retainedVocabSize =
+    mode === 'audit' ? originalVocabSize : Math.min(originalVocabSize, Math.ceil(rawRetained / 64) * 64);
+  const removedCount = Math.max(0, originalVocabSize - retainedVocabSize);
 
   const embeddingSavingsMb = (removedCount * hiddenDim * bytesPerWeight) / 1e6;
   const lmHeadSavingsMb = tiedEmbeddings ? 0 : embeddingSavingsMb;
@@ -309,6 +312,7 @@ export function simulateVocabularyPruning(params: {
     removedPreview,
     invariants: {
       contiguousIds: idRemapPreview.every((r, i) => r.newId === i),
+      alignedToMultiple64: retainedVocabSize % 64 === 0,
       byteFallbacksIntact: retainedSamples.filter((s) => s.category === 'byte_fallback').length === 2,
       specialTokensIntact: retainedSamples.filter((s) => s.category === 'special_structural').length === 4,
       codeSyntaxIntact: retainedSamples.filter((s) => s.category === 'code_syntax').length === 2,
@@ -324,40 +328,40 @@ export function createSeedTokenizerSemantics(): {
   draftPostProcessorMismatch: TokenizerSemantics;
 } {
   const sharedDigests: TokenizerSemantics['componentDigests'] = {
-    vocabMappingSha256: sha256Hex('qwen3-vocab-151936-v1'),
-    addedTokensSha256: sha256Hex('qwen3-added-tokens-v1'),
-    specialTokensSha256: sha256Hex('qwen3-special-bos-eos-chat-v1'),
+    vocabMappingSha256: sha256Hex('gemma3-vocab-262144-v1'),
+    addedTokensSha256: sha256Hex('gemma3-added-tokens-v1'),
+    specialTokensSha256: sha256Hex('gemma3-special-bos-eos-turn-v1'),
     normalizerSha256: sha256Hex('nfc-normalizer-v1'),
-    preTokenizerSha256: sha256Hex('byte-level-regex-pretok-v1'),
-    mergeOrScoreRulesSha256: sha256Hex('qwen3-bpe-merges-v1'),
-    postProcessorSha256: sha256Hex('qwen3-chatml-postproc-no-autoboss'),
+    preTokenizerSha256: sha256Hex('sentencepiece-byte-fallback-pretok-v1'),
+    mergeOrScoreRulesSha256: sha256Hex('gemma3-sp-scores-v1'),
+    postProcessorSha256: sha256Hex('gemma3-turn-postproc-v1'),
     decoderSha256: sha256Hex('byte-level-decoder-v1'),
   };
 
   const canonical = computeCanonicalSemanticsHash(sharedDigests);
 
   const target: TokenizerSemantics = {
-    modelId: 'subj-qwen3-14b-mlx4',
-    modelName: 'Qwen3-14B-MLX-4bit (Target)',
-    modelArtifactSha256: 'c42d9a18e55b77c3d10f92a6b84c2e11',
-    rawTokenizerFileSha256: sha256Hex('raw-file-target-qwen3-14b'),
+    modelId: 'subj-gemma3-12b-bf16',
+    modelName: 'Gemma-3-12B-IT (Target)',
+    modelArtifactSha256: 'a81e7f42c90b11d4e21a09c5f83e7b21d6409a81f2c3e4d5b6a79801c2d3e4f5',
+    rawTokenizerFileSha256: sha256Hex('raw-file-target-gemma3-12b'),
     canonicalSemanticsSha256: canonical,
-    algorithm: 'BPE',
-    logicalVocabSize: 151936,
-    physicalEmbeddingRows: 151936,
+    algorithm: 'SentencePiece',
+    logicalVocabSize: 262144,
+    physicalEmbeddingRows: 262144,
     paddingPolicy: 'physical_only',
     componentDigests: { ...sharedDigests },
   };
 
   const draftAligned: TokenizerSemantics = {
-    modelId: 'subj-qwen3-0.6b-draft',
-    modelName: 'Qwen3-0.6B-Draft (Aligned)',
+    modelId: 'subj-gemma3-1b-draft',
+    modelName: 'Gemma-3-1B-Draft (Aligned)',
     modelArtifactSha256: '11f4b820d90c33e1a76b45c2d89e1f00',
     rawTokenizerFileSha256: sha256Hex('raw-file-draft-different-whitespace-metadata'),
     canonicalSemanticsSha256: canonical,
-    algorithm: 'BPE',
-    logicalVocabSize: 151936,
-    physicalEmbeddingRows: 151936,
+    algorithm: 'SentencePiece',
+    logicalVocabSize: 262144,
+    physicalEmbeddingRows: 262144,
     paddingPolicy: 'physical_only',
     componentDigests: { ...sharedDigests },
   };
@@ -368,14 +372,14 @@ export function createSeedTokenizerSemantics(): {
   };
 
   const draftPostProcessorMismatch: TokenizerSemantics = {
-    modelId: 'subj-qwen3-0.6b-drift',
-    modelName: 'Qwen3-0.6B-Draft (Auto-BOS Drift)',
+    modelId: 'subj-gemma3-1b-drift',
+    modelName: 'Gemma-3-1B-Draft (Auto-BOS Drift)',
     modelArtifactSha256: '88e2a190c44d77b3f21e60a8c53b9d12',
     rawTokenizerFileSha256: sha256Hex('raw-file-draft-autoboss'),
     canonicalSemanticsSha256: computeCanonicalSemanticsHash(mismatchedDigests),
-    algorithm: 'BPE',
-    logicalVocabSize: 151936,
-    physicalEmbeddingRows: 151936,
+    algorithm: 'SentencePiece',
+    logicalVocabSize: 262144,
+    physicalEmbeddingRows: 262144,
     paddingPolicy: 'none',
     componentDigests: mismatchedDigests,
   };

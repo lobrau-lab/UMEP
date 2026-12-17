@@ -1,4 +1,5 @@
 import type { ComputeBackend, EngineeringSubject, SubjectKind } from './contracts';
+import { sha256Hex } from './tokenizer';
 
 export type ArchitectureFamily =
   | 'dense_transformer'
@@ -26,6 +27,7 @@ export type TrainingMethod =
 
 export interface ArchitectureConfig {
   name: string;
+  ownerId: string;
   family: ArchitectureFamily;
   numLayers: number;
   hiddenDim: number;
@@ -86,52 +88,22 @@ export interface MemoryBreakdown {
 }
 
 export const ARCHITECTURE_PRESETS: Record<string, ArchitectureConfig> = {
-  'qwen3-7b-bf16': {
-    name: 'UMEP-Dense-6.5B-BF16',
+  'gemma3-12b-bf16': {
+    name: 'Gemma-3-12B-IT-BF16',
+    ownerId: 'umep-owner@local',
     family: 'dense_transformer',
-    numLayers: 32,
-    hiddenDim: 4096,
-    intermediateDim: 11008,
-    numHeads: 32,
+    numLayers: 48,
+    hiddenDim: 3840,
+    intermediateDim: 15360,
+    numHeads: 16,
     numKvHeads: 8,
-    vocabSize: 128000,
+    vocabSize: 262144,
     contextLength: 32768,
-    activation: 'SwiGLU',
-    normalization: 'RMSNorm',
+    activation: 'GeGLU',
+    normalization: 'QKNorm+RMSNorm',
     positionalEncoding: 'RoPE',
     attentionMechanism: 'GQA',
-    tieWordEmbeddings: false,
-    initMethod: 'Scaled-Normal',
-    isMoE: false,
-    totalExperts: 1,
-    activeExperts: 1,
-    ssmRatio: 0,
-    stateDim: 0,
-    basePrecision: 'bf16',
-    trainingMethod: 'lora',
-    loraRank: 16,
-    batchSize: 1,
-    trainSeqLen: 2048,
-    gradCheckpoint: true,
-    maskPrompt: true,
-    numTrainedLayers: 16,
-    grpoGroupSize: 4,
-  },
-  'codestral-22b-4bit': {
-    name: 'UMEP-Code-22.5B-MLX4',
-    family: 'dense_transformer',
-    numLayers: 56,
-    hiddenDim: 6144,
-    intermediateDim: 16384,
-    numHeads: 48,
-    numKvHeads: 8,
-    vocabSize: 128000,
-    contextLength: 32768,
-    activation: 'SwiGLU',
-    normalization: 'RMSNorm',
-    positionalEncoding: 'RoPE',
-    attentionMechanism: 'GQA',
-    tieWordEmbeddings: false,
+    tieWordEmbeddings: true,
     initMethod: 'Scaled-Normal',
     isMoE: false,
     totalExperts: 1,
@@ -148,25 +120,58 @@ export const ARCHITECTURE_PRESETS: Record<string, ArchitectureConfig> = {
     numTrainedLayers: 16,
     grpoGroupSize: 4,
   },
-  'hybrid-moe-16b': {
-    name: 'UMEP-Hybrid-MoE-16B-A3B',
-    family: 'moe_transformer',
-    numLayers: 28,
-    hiddenDim: 3072,
-    intermediateDim: 4096,
-    numHeads: 24,
-    numKvHeads: 6,
-    vocabSize: 128000,
-    contextLength: 65536,
-    activation: 'SwiGLU',
+  'gemma3-4b-ane': {
+    name: 'Gemma-3-4B-IT-ANE-Prep',
+    ownerId: 'umep-owner@local',
+    family: 'dense_transformer',
+    numLayers: 34,
+    hiddenDim: 2560,
+    intermediateDim: 10240,
+    numHeads: 8,
+    numKvHeads: 4,
+    vocabSize: 262144,
+    contextLength: 32768,
+    activation: 'GeGLU',
     normalization: 'QKNorm+RMSNorm',
-    positionalEncoding: 'YaRN-RoPE',
+    positionalEncoding: 'RoPE',
     attentionMechanism: 'GQA',
     tieWordEmbeddings: true,
     initMethod: 'Scaled-Normal',
+    isMoE: false,
+    totalExperts: 1,
+    activeExperts: 1,
+    ssmRatio: 0,
+    stateDim: 0,
+    basePrecision: 'bf16',
+    trainingMethod: 'lora',
+    loraRank: 16,
+    batchSize: 1,
+    trainSeqLen: 2048,
+    gradCheckpoint: true,
+    maskPrompt: true,
+    numTrainedLayers: 16,
+    grpoGroupSize: 4,
+  },
+  'gpt-oss-20b-4bit': {
+    name: 'gpt-oss:20b-MLX-4bit',
+    ownerId: 'umep-owner@local',
+    family: 'moe_transformer',
+    numLayers: 24,
+    hiddenDim: 2880,
+    intermediateDim: 2880,
+    numHeads: 64,
+    numKvHeads: 8,
+    vocabSize: 201088,
+    contextLength: 65536,
+    activation: 'SwiGLU',
+    normalization: 'RMSNorm',
+    positionalEncoding: 'YaRN-RoPE',
+    attentionMechanism: 'GQA',
+    tieWordEmbeddings: false,
+    initMethod: 'Scaled-Normal',
     isMoE: true,
-    totalExperts: 16,
-    activeExperts: 2,
+    totalExperts: 32,
+    activeExperts: 4,
     ssmRatio: 0,
     stateDim: 0,
     basePrecision: 'mlx_4bit',
@@ -181,6 +186,7 @@ export const ARCHITECTURE_PRESETS: Record<string, ArchitectureConfig> = {
   },
   'deltanet-hybrid-3b': {
     name: 'Gated-DeltaNet-Hybrid-3B',
+    ownerId: 'research-lab@local',
     family: 'hybrid_transformer_ssm',
     numLayers: 28,
     hiddenDim: 2560,
@@ -218,6 +224,9 @@ export function validateArchitectureConfig(cfg: ArchitectureConfig): Architectur
 
   if (!cfg.name.trim()) {
     errors.push('Model name is required.');
+  }
+  if (!cfg.ownerId || !cfg.ownerId.trim()) {
+    errors.push("Model Owner ID is required to mint the Owner's Hash at model generation time.");
   }
   if (cfg.numLayers < 1 || cfg.numLayers > 160) {
     errors.push('Layer count must be between 1 and 160.');
@@ -507,12 +516,130 @@ export function generateMlxPlaybookCommand(cfg: ArchitectureConfig, mem: MemoryB
   return lines.join('\n');
 }
 
+export interface OwnersHashGenesisResult {
+  ownerId: string;
+  ownersHash: string;
+  genesisPayloadDigest: string;
+  generatedAt: string;
+  canonicalInput: string;
+}
+
+export interface OwnersHashVerificationResult {
+  valid: boolean;
+  checks: Array<{
+    label: string;
+    passed: boolean;
+    detail: string;
+  }>;
+}
+
+/**
+ * Generates the model's canonical SHA-256 hash — the "Owner's Hash" — at the exact moment
+ * the model is created, binding Owner ID, architecture specification, and genesis timestamp.
+ */
+export function computeModelOwnersHash(
+  cfg: ArchitectureConfig,
+  generatedAt: string
+): OwnersHashGenesisResult {
+  const normalizedOwner = (cfg.ownerId ?? '').trim();
+  const canonicalInput = [
+    'UMEP-OWNER-HASH-SHA256-v1',
+    `owner:${normalizedOwner}`,
+    `name:${cfg.name.trim()}`,
+    `family:${cfg.family}`,
+    `layers:${cfg.numLayers}`,
+    `hidden:${cfg.hiddenDim}`,
+    `inter:${cfg.intermediateDim}`,
+    `heads:${cfg.numHeads}`,
+    `kv:${cfg.numKvHeads}`,
+    `vocab:${cfg.vocabSize}`,
+    `ctx:${cfg.contextLength}`,
+    `act:${cfg.activation}`,
+    `norm:${cfg.normalization}`,
+    `pos:${cfg.positionalEncoding}`,
+    `attn:${cfg.attentionMechanism}`,
+    `tied:${cfg.tieWordEmbeddings}`,
+    `init:${cfg.initMethod}`,
+    `moe:${cfg.isMoE}:${cfg.totalExperts}:${cfg.activeExperts}`,
+    `ssm:${cfg.ssmRatio}:${cfg.stateDim}`,
+    `prec:${cfg.basePrecision}`,
+    `generatedAt:${generatedAt}`,
+  ].join('|');
+
+  const ownersHash = sha256Hex(canonicalInput);
+  const genesisPayloadDigest = sha256Hex(`UMEP-MODEL-CONFIG-v1|${canonicalInput}`);
+
+  return {
+    ownerId: normalizedOwner,
+    ownersHash,
+    genesisPayloadDigest,
+    generatedAt,
+    canonicalInput,
+  };
+}
+
+/**
+ * Verifies that a registered model's canonical artifact hash IS its Owner's Hash
+ * and was minted simultaneously at model creation time.
+ */
+export function verifyModelOwnersHash(subject: EngineeringSubject): OwnersHashVerificationResult {
+  const ownerRec = subject.ownership;
+  const primaryArtifact =
+    subject.artifacts.find((a) => a.role === 'weights' || a.role === 'state_graph') ??
+    subject.artifacts[0];
+
+  const isSha256 = /^[a-f0-9]{64}$/i.test(ownerRec?.ownersHash ?? '');
+  const hasOwner = Boolean(ownerRec?.ownerId && ownerRec.ownerId.trim().length > 0);
+  const simultaneousTimestamp =
+    Boolean(ownerRec?.generatedAt) &&
+    ownerRec.generatedAt === subject.createdAt &&
+    subject.lineage.producedAt === subject.createdAt;
+  const hashMatchesModel =
+    Boolean(primaryArtifact) &&
+    primaryArtifact.sha256 === ownerRec?.ownersHash &&
+    subject.lineage.artifactSha256 === ownerRec?.ownersHash &&
+    subject.lineage.ownersHash === ownerRec?.ownersHash;
+
+  const checks = [
+    {
+      label: "Owner's Hash SHA-256 Format",
+      passed: isSha256,
+      detail: isSha256 ? 'Valid 64-char SHA-256 hex digest' : 'Invalid or missing SHA-256 digest',
+    },
+    {
+      label: 'Model Hash === Owner\'s Hash',
+      passed: hashMatchesModel,
+      detail: hashMatchesModel
+        ? 'Primary weights artifact & LIN-001 lineage hash are identical to ownersHash'
+        : 'Divergence detected between model artifact hash and ownersHash',
+    },
+    {
+      label: 'Simultaneous Genesis Timestamp',
+      passed: simultaneousTimestamp,
+      detail: simultaneousTimestamp
+        ? `Co-generated at ${subject.createdAt}`
+        : `Timestamp mismatch (model: ${subject.createdAt}, hash: ${ownerRec?.generatedAt ?? 'missing'})`,
+    },
+    {
+      label: 'Owner Identity Bound',
+      passed: hasOwner,
+      detail: hasOwner ? `Owner: ${ownerRec.ownerId}` : 'Missing owner identity',
+    },
+  ];
+
+  return {
+    valid: checks.every((c) => c.passed),
+    checks,
+  };
+}
+
 export function createEngineeringSubjectFromArchitecture(
   cfg: ArchitectureConfig,
-  mem: MemoryBreakdown
+  mem: MemoryBreakdown,
+  generatedAt?: string
 ): EngineeringSubject {
-  const slug = cfg.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const now = new Date().toISOString();
+  const slug = cfg.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'model';
+  const now = generatedAt ?? new Date().toISOString();
   const subjectKind: SubjectKind =
     cfg.family === 'state_space_mamba'
       ? 'state_space'
@@ -523,17 +650,13 @@ export function createEngineeringSubjectFromArchitecture(
       : 'neural_network';
 
   const supportedBackends: ComputeBackend[] = ['metal_mlx', 'cuda'];
-  const hashStub = Math.abs(
-    Array.from(`${cfg.name}:${cfg.numLayers}:${cfg.hiddenDim}:${cfg.vocabSize}`).reduce(
-      (acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0,
-      7
-    )
-  )
-    .toString(16)
-    .padStart(8, '0');
+
+  // Mint the model's canonical SHA-256 Owner's Hash at the exact same instant as model creation
+  const genesis = computeModelOwnersHash(cfg, now);
+  const shortHash = genesis.ownersHash.slice(0, 8);
 
   return {
-    id: `subj-${slug}-${hashStub.slice(0, 4)}`,
+    id: `subj-${slug}-${shortHash}`,
     subjectKind,
     schemaVersion: '1.0.0',
     maturity: subjectKind === 'state_space' || subjectKind === 'hybrid_graph' ? 'EXPERIMENTAL' : 'CREATED',
@@ -542,7 +665,7 @@ export function createEngineeringSubjectFromArchitecture(
         ? 'research_laboratory'
         : 'extensions',
     identity: {
-      name: cfg.name,
+      name: cfg.name.trim(),
       version: '0.1.0-init',
       architectureId: `${cfg.family}_${cfg.attentionMechanism.toLowerCase()}`,
       architectureVersion: '1.0.0',
@@ -550,18 +673,18 @@ export function createEngineeringSubjectFromArchitecture(
     },
     artifacts: [
       {
-        role: 'config',
-        relativePath: `cas/${slug}/config.json`,
-        sha256: `${hashStub}c42d9a18e55b77c3d10f92a6b84c2e11a7203f91e4b5c6d7a8b90123`,
-        sizeBytes: 4096,
-        format: 'json_config',
-      },
-      {
         role: 'weights',
-        relativePath: `cas/${slug}/model.safetensors`,
-        sha256: `f19a${hashStub}d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012`,
+        relativePath: `cas/${slug}/${shortHash}/model.safetensors`,
+        sha256: genesis.ownersHash,
         sizeBytes: Math.round(mem.weightsGb * 1e9),
         format: cfg.basePrecision === 'mlx_4bit' ? 'mlx_safetensors' : 'safetensors',
+      },
+      {
+        role: 'config',
+        relativePath: `cas/${slug}/${shortHash}/config.json`,
+        sha256: genesis.genesisPayloadDigest,
+        sizeBytes: 4096,
+        format: 'json_config',
       },
     ],
     resourceProfile: {
@@ -591,15 +714,24 @@ export function createEngineeringSubjectFromArchitecture(
       },
     },
     createdAt: now,
+    ownership: {
+      ownerId: genesis.ownerId,
+      ownersHash: genesis.ownersHash,
+      generatedAt: now,
+      bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+      genesisPayloadDigest: genesis.genesisPayloadDigest,
+    },
     lineage: {
-      artifactSha256: `f19a${hashStub}d72e44b1a60c89e2f51d3a77c8901e23f4a5b6c7d8e9f012`,
+      artifactSha256: genesis.ownersHash,
+      ownersHash: genesis.ownersHash,
+      ownerId: genesis.ownerId,
       producingCapabilityId: 'umep.model_creator.initializer',
       producingCapabilityVersion: '1.0.0',
       operatorBundleSha256: 'b120e4a98f7c3312',
       runtimeEnvironmentHash: 'sha256:9f41c8e2b7a0d19e',
-      sourceArtifactHashes: [`init://${cfg.initMethod}`],
-      jobId: `job-init-${hashStub.slice(0, 4)}`,
-      leaseId: `lease-init-${hashStub.slice(0, 4)}`,
+      sourceArtifactHashes: [`init://${cfg.initMethod}`, `owner://${genesis.ownerId}`],
+      jobId: `job-init-${shortHash.slice(0, 4)}`,
+      leaseId: `lease-init-${shortHash.slice(0, 4)}`,
       fencingToken: 1,
       producedAt: now,
     },
