@@ -113,6 +113,20 @@ import {
   rollbackTreeVersion,
   traverseDtTree,
 } from './dtevolve';
+import {
+  ALL_CODE_LANGUAGES,
+  BASE_MODEL_PROFILES,
+  HARDWARE_PRESETS,
+  SPECIALIZATION_PROFILES,
+  auditSpecializationSample,
+  buildZipBytes,
+  cleanNonEnglishFromText,
+  computeVocabPruneProjection,
+  createSeedSamplesForMode,
+  estimateTrainingMemoryAudit,
+  generateExportBundleFiles,
+  generatePruneVocabPy,
+} from './specialization';
 
 test('Architecture validator catches GQA divisibility and MoE active > total invariants', () => {
   const valid = validateArchitectureConfig(ARCHITECTURE_PRESETS['gemma3-12b-bf16']);
@@ -1313,6 +1327,178 @@ test('UAI-1 Cryptographic Outcome Join & Retry-Aware Aggregation Suite passes 8/
   assert.equal(rtxTier.per_task.n, 1);
   assert.equal(rtxTier.per_task.successes, 1);
   assert.equal(rtxTier.per_task.unverified, 1);
+});
+
+test('LLM Specialization Workbench: Vocab pruning math, mandatory whitelist, reallocation calculator & prune_vocab.py', () => {
+  assert.equal(ALL_CODE_LANGUAGES.length, 7);
+  assert.ok(BASE_MODEL_PROFILES.length >= 4);
+  assert.ok(HARDWARE_PRESETS.some((h) => h.family === 'cuda_pytorch'));
+  assert.ok(HARDWARE_PRESETS.some((h) => h.family === 'apple_mlx'));
+
+  const prunerCfg = {
+    baseModelId: 'gemma3-12b',
+    mode: 'mode_c_hybrid' as const,
+    stripCjk: true,
+    stripCyrillic: true,
+    stripArabicHebrew: true,
+    stripIndicDevanagari: true,
+    stripOtherMultilingual: true,
+    alignMultiple64: true,
+    weightPrecisionBytes: 2 as const,
+    targetHardwareId: 'cuda_rtx5070_12g' as const,
+  };
+
+  const proj = computeVocabPruneProjection(prunerCfg);
+  assert.equal(proj.baselineVocabSize, 262144);
+  assert.equal(proj.prunedVocabSize % 64, 0);
+  assert.ok(proj.prunedVocabSize < proj.baselineVocabSize);
+  assert.ok(proj.removedTokens > 150000, `Expected >150k removed tokens, got ${proj.removedTokens}`);
+  assert.ok(proj.removedParamsM > 600, `Expected >600M embedding params removed, got ${proj.removedParamsM}M`);
+  assert.ok(proj.freedVramBf16Gb > 1.2, `Expected >1.2 GB BF16 freed, got ${proj.freedVramBf16Gb}`);
+  assert.ok(proj.reallocation.recommendedLoraRank >= 32);
+  assert.equal(proj.reallocation.recommendedLoraAlpha, proj.reallocation.recommendedLoraRank * 2);
+  assert.ok(proj.reallocation.recommendedContextLength >= proj.reallocation.baselineContextLength);
+
+  // Mandatory whitelist has all 5 locked groups intact
+  assert.equal(proj.whitelistSummary.length, 5);
+  assert.ok(proj.whitelistSummary.every((w) => w.status === 'LOCKED_PROTECTED' && w.tokenCount > 0));
+
+  // Standalone prune_vocab.py embeds transformers, safetensors, byte fallbacks, and script filters
+  const py = generatePruneVocabPy(prunerCfg, proj);
+  assert.ok(py.includes('from safetensors.torch import load_file, save_file'));
+  assert.ok(py.includes('from transformers import AutoConfig, AutoTokenizer'));
+  assert.ok(py.includes('BYTE_FALLBACK_RE'));
+  assert.ok(py.includes('CODE_OPERATOR_TOKENS'));
+  assert.ok(py.includes('ALIGN_MULTIPLE_64 = True'));
+});
+
+test('LLM Specialization Workbench: Strict-English gatekeeper enforces Mode A/B/C rules, memory audit & 6-file ZIP bundle', () => {
+  // Mode A: Passes crisp English dialogue, rejects fenced code blocks, rejects CJK & translation leaks
+  const passA = auditSpecializationSample({
+    mode: 'mode_a_english',
+    taskTag: '[MODE:ENGLISH_DIALOGUE]',
+    language: 'English',
+    prompt: 'Write a tense two-line exchange between a lighthouse keeper and a storm surveyor.',
+    response: '"The barometer dropped six millibars since noon," she said. "Then bolt the lantern shutters before dusk."',
+  });
+  assert.equal(passA.passed, true);
+  assert.equal(passA.englishPurityPct, 100);
+
+  const codeLeakA = auditSpecializationSample({
+    mode: 'mode_a_english',
+    taskTag: '[MODE:ENGLISH_DIALOGUE]',
+    language: 'English',
+    prompt: 'Tell a brief story about a clockmaker.',
+    response: 'He wound the gear.\n```python\nprint("tick")\n```',
+  });
+  assert.equal(codeLeakA.passed, false);
+
+  const foreignLeakA = auditSpecializationSample({
+    mode: 'mode_a_english',
+    taskTag: '[MODE:ENGLISH_DIALOGUE]',
+    language: 'English',
+    prompt: 'Translate this into French and Japanese: Good morning.',
+    response: 'Bonjour! おはようございます!',
+  });
+  assert.equal(foreignLeakA.passed, false);
+  assert.ok(foreignLeakA.nonEnglishMatches.length > 0);
+
+  // Mode B: Passes Python with English docstrings, rejects Japanese comments and unbalanced braces
+  const passB = auditSpecializationSample({
+    mode: 'mode_b_code',
+    taskTag: '[MODE:CODE_IMPL]',
+    language: 'Python',
+    prompt: 'Implement a safe integer clamp helper in Python.',
+    response: '```python\ndef clamp(val: int, lo: int, hi: int) -> int:\n    """Clamp val into [lo, hi]."""\n    return max(lo, min(hi, val))\n```',
+  });
+  assert.equal(passB.passed, true);
+
+  const cjkCommentB = auditSpecializationSample({
+    mode: 'mode_b_code',
+    taskTag: '[MODE:CODE_IMPL]',
+    language: 'Python',
+    prompt: 'Implement clamp in Python.',
+    response: '```python\ndef clamp(v, lo, hi):\n    # 日本語のコメント\n    return max(lo, min(hi, v))\n```',
+  });
+  assert.equal(cjkCommentB.passed, false);
+  assert.ok(cleanNonEnglishFromText('Hello 日本語 world').includes('Hello'));
+
+  // Mode C: Requires explicit [MODE:...] tag
+  const missingTagC = auditSpecializationSample({
+    mode: 'mode_c_hybrid',
+    taskTag: 'untagged',
+    language: 'English',
+    prompt: 'Describe how a hash ring distributes keys.',
+    response: 'Consistent hashing maps both nodes and keys onto a circular keyspace.',
+  });
+  assert.equal(missingTagC.passed, false);
+
+  // Training memory audit & 6-file export bundle + valid ZIP bytes
+  const prunerCfg = {
+    baseModelId: 'gemma3-12b',
+    mode: 'mode_c_hybrid' as const,
+    stripCjk: true,
+    stripCyrillic: true,
+    stripArabicHebrew: true,
+    stripIndicDevanagari: true,
+    stripOtherMultilingual: true,
+    alignMultiple64: true,
+    weightPrecisionBytes: 2 as const,
+    targetHardwareId: 'mlx_m5_32g' as const,
+  };
+  const proj = computeVocabPruneProjection(prunerCfg);
+  const trainingCfg = {
+    hardwareId: 'mlx_m5_32g' as const,
+    method: 'lora' as const,
+    learningRate: 0.0002,
+    batchSize: 2,
+    gradAccumSteps: 8,
+    seqLength: 8192,
+    epochs: 3,
+    loraRank: 32,
+    loraAlpha: 64,
+    gradCheckpoint: true,
+    hybridCodeRatioPct: 70,
+  };
+  const memAudit = estimateTrainingMemoryAudit(trainingCfg, proj);
+  assert.ok(memAudit.prunedPeakGb < memAudit.baselinePeakGb);
+  assert.ok(memAudit.vramSavedGb > 1.0);
+
+  const samples = createSeedSamplesForMode('mode_c_hybrid', ['Python', 'Rust', 'TypeScript/JavaScript']);
+  assert.ok(samples.length >= 4);
+  assert.ok(samples.every((s) => s.audit.passed));
+  assert.ok(SPECIALIZATION_PROFILES.mode_c_hybrid.systemTemplate.includes('[MODE:CODE]'));
+
+  const bundle = generateExportBundleFiles({
+    mode: 'mode_c_hybrid',
+    selectedLanguages: ['Python', 'Rust'],
+    samples,
+    prunerCfg,
+    projection: proj,
+    trainingCfg,
+  });
+  const filenames = bundle.map((f) => f.filename);
+  assert.deepEqual(filenames, [
+    'train.jsonl',
+    'eval.jsonl',
+    'prune_vocab.py',
+    'train_config.yaml',
+    'run_train.py',
+    'benchmark_prompts.jsonl',
+  ]);
+  const runTrain = bundle.find((f) => f.filename === 'run_train.py')!;
+  assert.ok(runTrain.content.includes('mlx_lm'));
+
+  // Valid ZIP archive signature PK\x03\x04 and contains all 6 filenames
+  const zipBytes = buildZipBytes(bundle);
+  assert.equal(zipBytes[0], 0x50); // 'P'
+  assert.equal(zipBytes[1], 0x4b); // 'K'
+  assert.equal(zipBytes[2], 0x03);
+  assert.equal(zipBytes[3], 0x04);
+  const zipAscii = new TextDecoder('latin1').decode(zipBytes);
+  for (const name of filenames) {
+    assert.ok(zipAscii.includes(name), `Expected ZIP archive to contain ${name}`);
+  }
 });
 
 

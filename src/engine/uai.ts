@@ -2062,15 +2062,22 @@ export function runCryptoJoinAndRetrySuite(): CryptoJoinRetrySuiteReport {
     };
   });
 
-  // CJ-02: 3-Way Cross-Log Cryptographic Trace Join (asymmetric schemas)
-  runCase('CJ-02', 'CRYPTO_JOIN', 'Asymmetric 3-Log Trace Join (interactions ↔ agent_events ↔ outcomes)', () => {
+  // CJ-02: 3-Way Cross-Log Cryptographic Trace Join & outcomes.jsonl trace_id/task_id Reconciliation
+  runCase('CJ-02', 'CRYPTO_JOIN', 'Exact trace_id & task_id Reconciliation Against outcomes.jsonl (3-Log Join)', () => {
     const store = new UaiOutcomeStore(SEED_OUTCOMES);
+    const allOutcomes = store.all();
+    const everyOutcomeReconciles = allOutcomes.every(
+      (o) =>
+        o.outcome_id === deriveOutcomeId(o.trace_id, o.task_id, o.attempt_id) &&
+        UAI_TRACE_ID_REGEX.test(o.trace_id) &&
+        o.task_id.length > 0
+    );
     const metaOnly = reconstructTrace({
       traceId: SEED_TRACE_A,
       includeContent: false,
       interactions: SEED_INTERACTIONS,
       agentEvents: SEED_AGENT_EVENTS,
-      outcomes: store.all(),
+      outcomes: allOutcomes,
     });
     const withBearer = reconstructTrace({
       traceId: SEED_TRACE_A,
@@ -2078,7 +2085,7 @@ export function runCryptoJoinAndRetrySuite(): CryptoJoinRetrySuiteReport {
       bearerToken: DEMO_EVR_BEARER_TOKEN,
       interactions: SEED_INTERACTIONS,
       agentEvents: SEED_AGENT_EVENTS,
-      outcomes: store.all(),
+      outcomes: allOutcomes,
     });
     const unauth = reconstructTrace({
       traceId: SEED_TRACE_A,
@@ -2086,14 +2093,18 @@ export function runCryptoJoinAndRetrySuite(): CryptoJoinRetrySuiteReport {
       bearerToken: 'invalid_token',
       interactions: SEED_INTERACTIONS,
       agentEvents: SEED_AGENT_EVENTS,
-      outcomes: store.all(),
+      outcomes: allOutcomes,
     });
+    const reconciledTaskIds = Array.from(new Set(metaOnly.outcomes.map((o) => o.task_id)));
     const passed =
+      everyOutcomeReconciles &&
       metaOnly.status === 200 &&
       metaOnly.content_redacted === true &&
       metaOnly.interactions.length === 1 &&
       metaOnly.agent_events.length === 2 &&
       metaOnly.outcomes.length === 2 &&
+      reconciledTaskIds.length === 1 &&
+      reconciledTaskIds[0] === 'spark-patch-001' &&
       metaOnly.verified_predicate.verified === true &&
       metaOnly.verified_predicate.verifier_sequence_id === 6 &&
       metaOnly.verified_predicate.last_write_sequence_id === 4 &&
@@ -2102,9 +2113,9 @@ export function runCryptoJoinAndRetrySuite(): CryptoJoinRetrySuiteReport {
       unauth.status === 401;
     return {
       passed,
-      expected: 'HTTP 200 redacted default, seq 6 > write seq 4 verified=true, unauth=401, Bearer=200 content',
-      actual: `default=${metaOnly.status} (redacted=${metaOnly.content_redacted}), seq=${metaOnly.verified_predicate.verifier_sequence_id}>${metaOnly.verified_predicate.last_write_sequence_id}, unauth=${unauth.status}`,
-      proof: `trace_id=${SEED_TRACE_A} joined 1 interaction + 2 metadata.trace_id events + 2 outcomes`,
+      expected: '6/6 outcomes.jsonl keys reconciled; trace_id+task_id=spark-patch-001 (2 attempts), seq 6>4, unauth=401',
+      actual: `reconciled=${allOutcomes.length}/6, task_id=${reconciledTaskIds.join(',')}, seq=${metaOnly.verified_predicate.verifier_sequence_id}>${metaOnly.verified_predicate.last_write_sequence_id}, unauth=${unauth.status}`,
+      proof: `trace_id=${SEED_TRACE_A} reconciled task_id=spark-patch-001 across interactions.jsonl + agent_events.jsonl + outcomes.jsonl`,
     };
   });
 

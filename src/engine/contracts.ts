@@ -561,6 +561,16 @@ export const DOMAIN_MAPPINGS: DomainMapping[] = [
     ecosystemBoundary: 'Umbrella UAI-1 contracts over evr-universe, local-spark-agent, Nova-Claw & UMEP; deterministic evidence only, missing = null',
     minLevel: 'standard',
   },
+  {
+    number: '15',
+    id: 'specialization',
+    name: 'LLM Specialization & Training Workbench',
+    shortName: '15. LLM Specialization',
+    group: 'control',
+    subEngines: ['English/Code Mode Profiles', 'Vocab Pruner & Reallocator', 'Gemini Synthesizer & Bundle Exporter'],
+    ecosystemBoundary: 'Domain-locked English & Code specialization pipeline with server-side Gemini synthesis and standalone local export bundle',
+    minLevel: 'standard',
+  },
 ];
 
 export const HARDWARE_NODES: HardwareNodeProfile[] = [

@@ -25,6 +25,7 @@ import {
   Sun,
   Moon,
   RotateCcw,
+  Sliders,
 } from 'lucide-react';
 import {
   DOMAIN_MAPPINGS,
@@ -65,8 +66,28 @@ import { SecurityPromotionLab } from './components/SecurityPromotionLab';
 import { RegistryPipelineLab } from './components/RegistryPipelineLab';
 import { DecisionTreeFactoryLab } from './components/DecisionTreeFactoryLab';
 import { UaiContractsLab } from './components/UaiContractsLab';
+import { SpecializationWorkbench } from './components/SpecializationWorkbench';
+import {
+  SPECIALIZATION_PROFILES,
+  computeVocabPruneProjection,
+  createSeedSamplesForMode,
+  type SpecializationMode,
+  type SupportedCodeLanguage,
+  type SyntheticDatasetSample,
+  type TrainingBundleConfig,
+  type VocabPrunerConfig,
+} from './engine/specialization';
 
-const STORAGE_KEY = 'umep_studio_v2_ane';
+const STORAGE_KEY = 'umep_studio_v3_spec';
+
+interface SpecializationWorkspaceState {
+  mode: SpecializationMode;
+  selectedLanguages: SupportedCodeLanguage[];
+  hybridCodeRatio: number;
+  prunerCfg: VocabPrunerConfig;
+  samples: SyntheticDatasetSample[];
+  trainingCfg: TrainingBundleConfig;
+}
 
 interface PersistedWorkspace {
   activeDomain: string;
@@ -81,6 +102,7 @@ interface PersistedWorkspace {
   unknownCaps: UnknownCapabilityEntry[];
   pipelineNodes: PipelineNode[];
   p0Checks: Record<string, boolean>;
+  specialization: SpecializationWorkspaceState;
 }
 
 const DEFAULT_P0_CHECKS: Record<string, boolean> = {
@@ -98,11 +120,47 @@ const DEFAULT_P0_CHECKS: Record<string, boolean> = {
   'P0-012': true,
 };
 
+function createInitialSpecializationState(): SpecializationWorkspaceState {
+  const defaultMode: SpecializationMode = 'mode_c_hybrid';
+  const defaultLangs: SupportedCodeLanguage[] = ['Python', 'TypeScript/JavaScript', 'Rust', 'Zsh/Bash'];
+  return {
+    mode: defaultMode,
+    selectedLanguages: defaultLangs,
+    hybridCodeRatio: 70,
+    prunerCfg: {
+      baseModelId: 'gemma3-12b',
+      mode: defaultMode,
+      stripCjk: true,
+      stripCyrillic: true,
+      stripArabicHebrew: true,
+      stripIndicDevanagari: true,
+      stripOtherMultilingual: true,
+      alignMultiple64: true,
+      weightPrecisionBytes: 2,
+      targetHardwareId: 'cuda_rtx5070_12g',
+    },
+    samples: createSeedSamplesForMode(defaultMode, defaultLangs),
+    trainingCfg: {
+      hardwareId: 'cuda_rtx5070_12g',
+      method: 'qlora',
+      learningRate: 0.0002,
+      batchSize: 2,
+      gradAccumSteps: 8,
+      seqLength: 8192,
+      epochs: 3,
+      loraRank: 32,
+      loraAlpha: 64,
+      gradCheckpoint: true,
+      hybridCodeRatioPct: 70,
+    },
+  };
+}
+
 function createInitialWorkspace(): PersistedWorkspace {
   return {
-    activeDomain: 'overview',
+    activeDomain: 'specialization',
     operatingLevel: 'research',
-    theme: 'light',
+    theme: 'dark',
     subjects: INITIAL_SUBJECTS,
     datasets: INITIAL_DATASETS,
     jobs: INITIAL_JOBS,
@@ -112,6 +170,7 @@ function createInitialWorkspace(): PersistedWorkspace {
     unknownCaps: INITIAL_UNKNOWN_CAPABILITIES,
     pipelineNodes: INITIAL_PIPELINE_NODES,
     p0Checks: DEFAULT_P0_CHECKS,
+    specialization: createInitialSpecializationState(),
   };
 }
 
@@ -165,6 +224,17 @@ function loadWorkspace(): PersistedWorkspace {
       unknownCaps: Array.isArray(parsed.unknownCaps) ? parsed.unknownCaps : defaults.unknownCaps,
       pipelineNodes: Array.isArray(parsed.pipelineNodes) ? parsed.pipelineNodes : defaults.pipelineNodes,
       p0Checks: parsed.p0Checks && typeof parsed.p0Checks === 'object' ? parsed.p0Checks : defaults.p0Checks,
+      specialization:
+        parsed.specialization && typeof parsed.specialization === 'object'
+          ? {
+              ...defaults.specialization,
+              ...parsed.specialization,
+              samples:
+                Array.isArray(parsed.specialization.samples) && parsed.specialization.samples.length > 0
+                  ? parsed.specialization.samples
+                  : defaults.specialization.samples,
+            }
+          : defaults.specialization,
     };
   } catch {
     return createInitialWorkspace();
@@ -187,6 +257,7 @@ const DOMAIN_ICONS: Record<string, React.ComponentType<{ className?: string }>> 
   registry: Archive,
   dtevolve: GitBranch,
   uai1: Scale,
+  specialization: Sliders,
 };
 
 const NAV_GROUPS: Array<{ id: 'control' | 'core' | 'evolution' | 'runtime'; label: string }> = [
@@ -516,6 +587,53 @@ export default function App() {
     </nav>
   );
 
+  const specProjection = computeVocabPruneProjection({
+    ...state.specialization.prunerCfg,
+    mode: state.specialization.mode,
+  });
+  const specTotalTokens = state.specialization.samples.reduce(
+    (sum, s) => sum + s.audit.estimatedTokens,
+    0
+  );
+  const specPassedCount = state.specialization.samples.filter((s) => s.audit.passed).length;
+
+  const renderSidebarSpecCard = () => (
+    <div
+      data-testid="sidebar-spec-metrics"
+      className="mx-3 mb-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/90 space-y-2 shrink-0"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          Active Specialization
+        </span>
+        <button
+          type="button"
+          onClick={() => navigateDomain('specialization')}
+          className="text-[10px] font-mono text-blue-600 dark:text-blue-400 hover:underline"
+        >
+          Open
+        </button>
+      </div>
+      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+        {SPECIALIZATION_PROFILES[state.specialization.mode].shortLabel}
+      </div>
+      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 font-mono text-[11px] tabular-nums">
+        <div>
+          <div className="text-[10px] text-slate-500">Params / VRAM</div>
+          <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
+            -{specProjection.removedParamsM}M · +{specProjection.freedVramBf16Gb.toFixed(2)}G
+          </div>
+        </div>
+        <div>
+          <div className="text-[10px] text-slate-500">Dataset Tokens</div>
+          <div className="text-slate-800 dark:text-slate-200 font-semibold">
+            {specTotalTokens.toLocaleString()} ({specPassedCount}/{state.specialization.samples.length})
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-50">
       {/* Desktop Sidebar */}
@@ -526,11 +644,12 @@ export default function App() {
               UMEP Studio
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-              Freeze 001 · 12 Domains
+              Specialization &amp; Engineering
             </div>
           </div>
         </div>
         {renderSidebarNav()}
+        {renderSidebarSpecCard()}
       </aside>
 
       {/* Mobile Drawer */}
@@ -556,6 +675,7 @@ export default function App() {
               </button>
             </div>
             {renderSidebarNav()}
+            {renderSidebarSpecCard()}
           </aside>
         </div>
       )}
@@ -707,6 +827,72 @@ export default function App() {
           )}
           {state.activeDomain === 'dtevolve' && <DecisionTreeFactoryLab />}
           {state.activeDomain === 'uai1' && <UaiContractsLab />}
+          {state.activeDomain === 'specialization' && (
+            <SpecializationWorkbench
+              mode={state.specialization.mode}
+              onModeChange={(nextMode) =>
+                setState((prev) => ({
+                  ...prev,
+                  specialization: {
+                    ...prev.specialization,
+                    mode: nextMode,
+                    prunerCfg: { ...prev.specialization.prunerCfg, mode: nextMode },
+                    samples: createSeedSamplesForMode(nextMode, prev.specialization.selectedLanguages),
+                  },
+                }))
+              }
+              selectedLanguages={state.specialization.selectedLanguages}
+              onToggleLanguage={(lang) =>
+                setState((prev) => {
+                  const exists = prev.specialization.selectedLanguages.includes(lang);
+                  const nextLangs = exists
+                    ? prev.specialization.selectedLanguages.length > 1
+                      ? prev.specialization.selectedLanguages.filter((l) => l !== lang)
+                      : prev.specialization.selectedLanguages
+                    : [...prev.specialization.selectedLanguages, lang];
+                  return {
+                    ...prev,
+                    specialization: {
+                      ...prev.specialization,
+                      selectedLanguages: nextLangs,
+                    },
+                  };
+                })
+              }
+              hybridCodeRatio={state.specialization.hybridCodeRatio}
+              onHybridCodeRatioChange={(pct) =>
+                setState((prev) => ({
+                  ...prev,
+                  specialization: {
+                    ...prev.specialization,
+                    hybridCodeRatio: pct,
+                    trainingCfg: { ...prev.specialization.trainingCfg, hybridCodeRatioPct: pct },
+                  },
+                }))
+              }
+              prunerCfg={state.specialization.prunerCfg}
+              onPrunerCfgChange={(nextPruner) =>
+                setState((prev) => ({
+                  ...prev,
+                  specialization: { ...prev.specialization, prunerCfg: nextPruner },
+                }))
+              }
+              samples={state.specialization.samples}
+              onSamplesChange={(nextSamples) =>
+                setState((prev) => ({
+                  ...prev,
+                  specialization: { ...prev.specialization, samples: nextSamples },
+                }))
+              }
+              trainingCfg={state.specialization.trainingCfg}
+              onTrainingCfgChange={(nextTrain) =>
+                setState((prev) => ({
+                  ...prev,
+                  specialization: { ...prev.specialization, trainingCfg: nextTrain },
+                }))
+              }
+            />
+          )}
         </main>
       </div>
     </div>
