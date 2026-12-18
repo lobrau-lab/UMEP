@@ -34,8 +34,13 @@ import {
 import { SiaLineageCatalog } from './SiaLineageCatalog';
 import { SiaHardwareProfiler } from './SiaHardwareProfiler';
 import { SiaBatchParetoSimulator } from './SiaBatchParetoSimulator';
+import type { AppliedFoundryPreset } from '../engine/closedLoop';
 
 type SiaTab = 'ucre' | 'acceptance' | 'governance' | 'batch_pareto' | 'lineage';
+
+export interface SiaWorkbenchProps {
+  appliedFoundryPreset?: AppliedFoundryPreset | null;
+}
 
 const STATUS_TEXT_CLASS: Record<string, string> = {
   PASSED: 'text-emerald-700 dark:text-emerald-400',
@@ -66,7 +71,9 @@ const STATUS_TEXT_CLASS: Record<string, string> = {
   DENIED_MISSING_HUMAN_APPROVAL: 'text-amber-700 dark:text-amber-400',
 };
 
-export const SiaWorkbench: React.FC = () => {
+export const SiaWorkbench: React.FC<SiaWorkbenchProps> = ({
+  appliedFoundryPreset = null,
+}) => {
   const [activeTab, setActiveTab] = useState<SiaTab>('ucre');
 
   // Tab 1: UCRE / CECI state
@@ -234,8 +241,26 @@ export const SiaWorkbench: React.FC = () => {
         </div>
       </div>
 
+      {appliedFoundryPreset && (
+        <div
+          data-testid="sia-foundry-preset-banner"
+          className="px-4 py-2.5 rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+        >
+          <span className="text-blue-900 dark:text-blue-200">
+            <strong>EVR-Ω Preset Synced ({appliedFoundryPreset.presetId}):</strong>{' '}
+            {appliedFoundryPreset.candidateName} · Target Node {appliedFoundryPreset.siaTargetNodeId} · Footprint {appliedFoundryPreset.siaModelFootprintGb} GB · Max Latency ≤ {appliedFoundryPreset.siaConstraints.maxLatencyMs}ms
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">
+            SHA-256 {appliedFoundryPreset.presetSha256.slice(0, 12)}…
+          </span>
+        </div>
+      )}
+
       {/* Real-Time Local Hardware Profiler (VRAM, Unified Bandwidth & Thermal Throttles) */}
-      <SiaHardwareProfiler onOpenBatchPareto={() => setActiveTab('batch_pareto')} />
+      <SiaHardwareProfiler
+        onOpenBatchPareto={() => setActiveTab('batch_pareto')}
+        appliedFoundryPreset={appliedFoundryPreset}
+      />
 
       {/* TAB 1: UCRE & CECI 6-Layer Engine */}
       {activeTab === 'ucre' && (
@@ -1388,7 +1413,9 @@ export const SiaWorkbench: React.FC = () => {
       )}
 
       {/* TAB 4: Multi-Target Batch Hardware Simulation vs Pareto Optimization Constraints */}
-      {activeTab === 'batch_pareto' && <SiaBatchParetoSimulator />}
+      {activeTab === 'batch_pareto' && (
+        <SiaBatchParetoSimulator appliedFoundryPreset={appliedFoundryPreset} />
+      )}
 
       {/* TAB 5: 15 Uploaded Python Lineage Scripts & Live Source Inspector */}
       {activeTab === 'lineage' && <SiaLineageCatalog />}

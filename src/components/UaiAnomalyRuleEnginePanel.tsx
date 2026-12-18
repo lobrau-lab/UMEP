@@ -28,6 +28,10 @@ export interface UaiAnomalyRuleEnginePanelProps {
   onAcknowledgeAll: () => void;
   onInspectInWal: (query: string) => void;
   freshAlertIds: Set<string>;
+  autoContainCritical?: boolean;
+  onToggleAutoContain?: (enabled: boolean) => void;
+  onTriggerContainment?: () => void;
+  activeIncidentCount?: number;
 }
 
 const RULE_METADATA: Array<{ id: WalAnomalyRuleId; label: string; short: string }> = [
@@ -62,6 +66,10 @@ export const UaiAnomalyRuleEnginePanel: React.FC<UaiAnomalyRuleEnginePanelProps>
   onAcknowledgeAll,
   onInspectInWal,
   freshAlertIds,
+  autoContainCritical = false,
+  onToggleAutoContain,
+  onTriggerContainment,
+  activeIncidentCount = 0,
 }) => {
   const [showRuleConfig, setShowRuleConfig] = useState(true);
   const [severityFilter, setSeverityFilter] = useState<'ALL' | WalAnomalySeverity>('ALL');
@@ -231,6 +239,52 @@ export const UaiAnomalyRuleEnginePanel: React.FC<UaiAnomalyRuleEnginePanelProps>
           </button>
         </div>
       </div>
+
+      {/* Closed-Loop Automated Incident Containment Strip */}
+      {onTriggerContainment && (
+        <div
+          data-testid="uai-closed-loop-containment-bar"
+          className="px-3.5 py-2.5 rounded-md border border-rose-200/80 dark:border-rose-900/70 bg-rose-50/50 dark:bg-rose-950/25 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-semibold text-rose-900 dark:text-rose-200">
+              Closed-Loop Incident Response:
+            </span>
+            {onToggleAutoContain && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-700 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                <input
+                  type="checkbox"
+                  data-testid="uai-auto-contain-toggle"
+                  checked={autoContainCritical}
+                  onChange={(e) => onToggleAutoContain(e.target.checked)}
+                  className="accent-rose-600"
+                />
+                <span>Auto-quarantine subject &amp; pause Training jobs on CRITICAL alerts</span>
+              </label>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {activeIncidentCount > 0 && (
+              <span className="font-mono text-[11px] font-semibold text-rose-700 dark:text-rose-300">
+                {activeIncidentCount} active incident{activeIncidentCount === 1 ? '' : 's'}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="uai-trigger-containment-btn"
+              disabled={report.counts.critical === 0 && report.counts.high === 0}
+              onClick={onTriggerContainment}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-45 transition-colors whitespace-nowrap"
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>
+                Contain Critical Alerts ({report.counts.critical} crit · {report.counts.high} high)
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4-Metric Anomaly Summary Strip */}
       <div

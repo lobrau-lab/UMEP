@@ -42,6 +42,8 @@ import {
   type TeachingProposalResult,
 } from '../engine/evrOmegaFoundry';
 import type { DatasetRecord } from '../engine/contracts';
+import type { AppliedFoundryPreset } from '../engine/closedLoop';
+import type { MaximumSmartOptimizationReport } from '../engine/evrOmegaFoundry';
 
 type FoundryTab = 'optimizer' | 'architecture' | 'teaching';
 
@@ -49,6 +51,11 @@ export interface EvrOmegaFoundryLabProps {
   onAddDataset?: (dataset: DatasetRecord) => void;
   onNavigateDomain?: (domainId: string) => void;
   onOpenRigBundle?: () => void;
+  appliedFoundryPreset?: AppliedFoundryPreset | null;
+  onApplyFoundryPreset?: (
+    report: MaximumSmartOptimizationReport,
+    options: { stageTrainingJob: boolean }
+  ) => void;
 }
 
 function runMemoryCopyMicroBenchmarkGbSec(): number {
@@ -75,6 +82,8 @@ export const EvrOmegaFoundryLab: React.FC<EvrOmegaFoundryLabProps> = ({
   onAddDataset,
   onNavigateDomain,
   onOpenRigBundle,
+  appliedFoundryPreset = null,
+  onApplyFoundryPreset,
 }) => {
   const [activeTab, setActiveTab] = useState<FoundryTab>('optimizer');
   const [devicePreset, setDevicePreset] = useState<FoundryDevicePresetId>('live_host');
@@ -97,6 +106,7 @@ export const EvrOmegaFoundryLab: React.FC<EvrOmegaFoundryLabProps> = ({
   const [weightPresetKey, setWeightPresetKey] = useState<string>('balanced_smart');
   const [weights, setWeights] = useState<ObjectiveWeights>(OBJECTIVE_WEIGHT_PRESETS.balanced_smart);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [stageTrainingJob, setStageTrainingJob] = useState(true);
 
   // Tab 2: Interactive Short-Term Memory Calculator state
   const [memLayers, setMemLayers] = useState(44);
@@ -595,6 +605,30 @@ export const EvrOmegaFoundryLab: React.FC<EvrOmegaFoundryLabProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {onApplyFoundryPreset && (
+                  <>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950">
+                      <input
+                        type="checkbox"
+                        data-testid="omega-stage-training-toggle"
+                        checked={stageTrainingJob}
+                        onChange={(e) => setStageTrainingJob(e.target.checked)}
+                        className="accent-blue-600"
+                      />
+                      <span>Stage Training Lease</span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="omega-apply-preset-btn"
+                      disabled={!report.recommended}
+                      onClick={() => onApplyFoundryPreset(report, { stageTrainingJob })}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Apply Preset to Spec, Training &amp; SIA</span>
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleCopyCommand()}
@@ -607,7 +641,7 @@ export const EvrOmegaFoundryLab: React.FC<EvrOmegaFoundryLabProps> = ({
                   type="button"
                   data-testid="omega-download-report-btn"
                   onClick={handleDownloadReportJson}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Export SHA-256 Report</span>
@@ -623,6 +657,52 @@ export const EvrOmegaFoundryLab: React.FC<EvrOmegaFoundryLabProps> = ({
                 )}
               </div>
             </div>
+
+            {appliedFoundryPreset && (
+              <div
+                data-testid="omega-applied-preset-receipt"
+                className="px-3.5 py-2.5 rounded-md border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-emerald-900 dark:text-emerald-200">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                  <span className="font-semibold">
+                    Synced {appliedFoundryPreset.presetId}:
+                  </span>
+                  <span>
+                    {appliedFoundryPreset.candidateName} · {appliedFoundryPreset.vocabSize.toLocaleString()} vocab · SIA node {appliedFoundryPreset.siaTargetNodeId}
+                    {appliedFoundryPreset.stagedJobId ? ` · Lease ${appliedFoundryPreset.stagedJobId}` : ''}
+                  </span>
+                </div>
+                {onNavigateDomain && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium">
+                    <button
+                      type="button"
+                      data-testid="omega-jump-spec-btn"
+                      onClick={() => onNavigateDomain('specialization')}
+                      className="text-emerald-800 dark:text-emerald-300 hover:underline whitespace-nowrap"
+                    >
+                      Open Specialization →
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="omega-jump-training-btn"
+                      onClick={() => onNavigateDomain('training')}
+                      className="text-emerald-800 dark:text-emerald-300 hover:underline whitespace-nowrap"
+                    >
+                      Open Training Lab →
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="omega-jump-sia-btn"
+                      onClick={() => onNavigateDomain('sia')}
+                      className="text-emerald-800 dark:text-emerald-300 hover:underline whitespace-nowrap"
+                    >
+                      Open SIA Workbench →
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {report.recommended && (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono tabular-nums">

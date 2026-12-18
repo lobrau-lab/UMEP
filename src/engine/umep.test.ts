@@ -12,7 +12,14 @@ import {
   analyzeEnglishCodeGenesisCapacity,
   applyEnglishCodeOnlyMaxCapacity,
 } from './architecture';
-import { INITIAL_SUBJECTS } from './contracts';
+import { INITIAL_JOBS, INITIAL_SUBJECTS } from './contracts';
+import {
+  buildFoundryPresetPropagation,
+  buildIncidentDossierJson,
+  buildOptionalCloudSyncArtifacts,
+  executeWalIncidentContainment,
+  resolveWalIncidentContainment,
+} from './closedLoop';
 import {
   DEFAULT_SIA_PARETO_CONSTRAINTS,
   SIA_BATCH_HARDWARE_PROFILES,
@@ -2832,6 +2839,90 @@ test('SQLite WAL Automated Anomaly Detection Rule Engine flags crypto failures, 
   assert.equal(parsed.schema_version, 'UAI-1-WAL-ANOMALY-REPORT-v1');
   assert.equal(parsed.alerts.length, report.alerts.length);
   assert.equal(parsed.artifact_sha256, exported.artifactSha256);
+});
+
+test('Closed-Loop Automation: EVR-Omega preset propagation, WAL critical containment/resolution & optional cloud export blueprints', () => {
+  // 1. One-click EVR-Omega Foundry preset propagation -> Specialization, Training & SIA
+  const m5Hw = buildDeviceHardwareProfile('apple_m5_air');
+  const m5Report = runMaximumSmartOptimizer(m5Hw, OBJECTIVE_WEIGHT_PRESETS.balanced_smart);
+  const propagated = buildFoundryPresetPropagation(m5Report, {
+    appliedAt: '2026-12-18T12:30:00.000Z',
+    stageTrainingJob: true,
+    existingJobsCount: INITIAL_JOBS.length,
+  });
+  assert.ok(propagated, 'Expected valid propagation payload for Apple M5');
+  assert.equal(propagated.preset.siaTargetNodeId, 'm5_unified');
+  assert.equal(propagated.preset.specializationPrunerPatch.targetHardwareId, 'mlx_m5_32g');
+  assert.equal(propagated.preset.specializationPrunerPatch.strictEnglishCodeOnly, true);
+  assert.ok(
+    propagated.preset.specializationPrunerPatch.monolingualVocabCap === 32768 ||
+      propagated.preset.specializationPrunerPatch.monolingualVocabCap === 40960 ||
+      propagated.preset.specializationPrunerPatch.monolingualVocabCap === 49152
+  );
+  assert.ok(propagated.stagedJob, 'Expected staged Training Lab lease');
+  assert.equal(propagated.stagedJob.nodeId, 'macos_m5_air');
+  assert.equal(propagated.stagedJob.outcome, 'PROCESSING');
+  assert.match(propagated.preset.presetSha256, /^[a-f0-9]{64}$/);
+
+  // 2. WAL Anomaly CRITICAL containment -> quarantines active subject + pauses PROCESSING/WARMING_UP jobs
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const frames = UAI_LIVE_STREAM_EVENTS.slice(0, 7).map((bp, i) =>
+    applyLiveStreamEvent(store, bp, i + 1)
+  );
+  const walReport = evaluateWalAnomalyRules(store.all(), frames, DEFAULT_WAL_ANOMALY_THRESHOLDS);
+  const allJobs = [propagated.stagedJob, ...INITIAL_JOBS];
+  const containment = executeWalIncidentContainment({
+    report: walReport,
+    subjects: INITIAL_SUBJECTS,
+    jobs: allJobs,
+    quarantinedSubjectIds: [],
+    triggerSource: 'auto_policy',
+    triggeredAt: '2026-12-18T12:31:00.000Z',
+  });
+  assert.ok(containment, 'Expected containment execution for CRITICAL WAL alerts');
+  assert.equal(containment.incident.status, 'ACTIVE');
+  assert.equal(containment.incident.severity, 'CRITICAL');
+  assert.ok(containment.nextQuarantinedSubjectIds.length >= 1, 'Expected at least 1 quarantined subject');
+  assert.ok(containment.newlyPausedJobIds.includes(propagated.stagedJob.jobId));
+  const pausedStaged = containment.updatedJobs.find((j) => j.jobId === propagated.stagedJob!.jobId)!;
+  assert.equal(pausedStaged.outcome, 'BLOCKED');
+  assert.equal(pausedStaged.checkpointStatus, 'verified_staged');
+  assert.equal(pausedStaged.tokensPerSec, 0);
+
+  // Incident Dossier JSON has valid SHA-256 signature
+  const dossier = buildIncidentDossierJson(containment.incident, '2026-12-18T12:31:05.000Z');
+  assert.match(dossier.sha256, /^[a-f0-9]{64}$/);
+  assert.ok(dossier.content.includes(containment.incident.incidentId));
+
+  // 3. Resolve & Resume restores quarantined subject and resumes paused jobs cleanly
+  const resolved = resolveWalIncidentContainment({
+    incident: containment.incident,
+    jobs: containment.updatedJobs,
+    quarantinedSubjectIds: containment.nextQuarantinedSubjectIds,
+    otherActiveIncidents: [],
+    resolvedAt: '2026-12-18T12:32:00.000Z',
+  });
+  assert.equal(resolved.resolvedIncident.status, 'RESOLVED');
+  assert.equal(resolved.nextQuarantinedSubjectIds.length, 0);
+  const resumedStaged = resolved.updatedJobs.find((j) => j.jobId === propagated.stagedJob!.jobId)!;
+  assert.equal(resumedStaged.outcome, 'PROCESSING');
+  assert.ok(resumedStaged.tokensPerSec > 0);
+
+  // 4. Optional Firestore & Cloud SQL PostgreSQL export blueprints (Local-First remains active)
+  const cloudExports = buildOptionalCloudSyncArtifacts({
+    subjects: INITIAL_SUBJECTS,
+    jobs: resolved.updatedJobs,
+    incidents: [resolved.resolvedIncident],
+    appliedPreset: propagated.preset,
+    exportedAt: '2026-12-18T12:33:00.000Z',
+  });
+  assert.match(cloudExports.firestore.sha256, /^[a-f0-9]{64}$/);
+  assert.match(cloudExports.postgres.sha256, /^[a-f0-9]{64}$/);
+  const fsParsed = JSON.parse(cloudExports.firestore.content);
+  assert.equal(fsParsed.activeMode, 'LOCAL_FIRST_JSON_BACKUP');
+  assert.ok(fsParsed.recommendedRulesSnippet.includes('request.auth.uid == uid'));
+  assert.ok(cloudExports.postgres.content.includes('CREATE TABLE IF NOT EXISTS umep_wal_incidents'));
+  assert.ok(cloudExports.postgres.content.includes('INSERT INTO umep_subjects'));
 });
 
 

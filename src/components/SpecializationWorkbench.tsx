@@ -63,6 +63,8 @@ import {
   type VocabPrunerConfig,
 } from '../engine/specialization';
 
+import type { AppliedFoundryPreset } from '../engine/closedLoop';
+
 type WorkbenchTab = 'mode' | 'pruner' | 'synthesizer' | 'training_export';
 
 export interface SpecializationWorkbenchProps {
@@ -78,6 +80,7 @@ export interface SpecializationWorkbenchProps {
   onSamplesChange: (next: SyntheticDatasetSample[]) => void;
   trainingCfg: TrainingBundleConfig;
   onTrainingCfgChange: (next: TrainingBundleConfig) => void;
+  appliedFoundryPreset?: AppliedFoundryPreset | null;
 }
 
 export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = ({
@@ -93,6 +96,7 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
   onSamplesChange,
   trainingCfg,
   onTrainingCfgChange,
+  appliedFoundryPreset = null,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('mode');
 
@@ -454,6 +458,21 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
             );
           })}
         </div>
+
+        {appliedFoundryPreset && (
+          <div
+            data-testid="spec-foundry-preset-banner"
+            className="px-4 py-2.5 rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+          >
+            <span className="text-blue-900 dark:text-blue-200">
+              <strong>EVR-Ω Preset Active ({appliedFoundryPreset.presetId}):</strong>{' '}
+              {appliedFoundryPreset.candidateName} · {(prunerCfg.monolingualVocabCap ?? appliedFoundryPreset.vocabSize).toLocaleString()} English vocab · {trainingCfg.hardRamCapGb} GB hard cap · seq {trainingCfg.seqLength.toLocaleString()}
+            </span>
+            <span className="text-slate-500 dark:text-slate-400">
+              SHA-256 {appliedFoundryPreset.presetSha256.slice(0, 12)}…
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Top 4-KPI Summary Strip */}

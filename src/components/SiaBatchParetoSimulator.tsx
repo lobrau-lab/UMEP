@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -32,22 +32,50 @@ import {
   type SiaParetoConstraints,
 } from '../engine/sia';
 
+import type { AppliedFoundryPreset } from '../engine/closedLoop';
+
 type ChartAxisMode = 'latency_vs_throughput' | 'energy_vs_throughput';
 
 const ALL_PROFILE_IDS: SiaBatchProfileId[] = SIA_BATCH_HARDWARE_PROFILES.map((p) => p.id);
 
-export const SiaBatchParetoSimulator: React.FC = () => {
+export interface SiaBatchParetoSimulatorProps {
+  appliedFoundryPreset?: AppliedFoundryPreset | null;
+}
+
+export const SiaBatchParetoSimulator: React.FC<SiaBatchParetoSimulatorProps> = ({
+  appliedFoundryPreset = null,
+}) => {
   const [selectedIds, setSelectedIds] = useState<SiaBatchProfileId[]>(ALL_PROFILE_IDS);
-  const [workload, setWorkload] = useState<HardwareExecutionWorkload>('decode_int4_awq');
-  const [modelFootprintGb, setModelFootprintGb] = useState<number>(7.4);
+  const [workload, setWorkload] = useState<HardwareExecutionWorkload>(
+    () => appliedFoundryPreset?.siaWorkload ?? 'decode_int4_awq'
+  );
+  const [modelFootprintGb, setModelFootprintGb] = useState<number>(
+    () => appliedFoundryPreset?.siaModelFootprintGb ?? 7.4
+  );
   const [soakTicks, setSoakTicks] = useState<number>(12);
   const [seed, setSeed] = useState<number>(42);
-  const [constraints, setConstraints] = useState<SiaParetoConstraints>(() => ({
-    ...DEFAULT_SIA_PARETO_CONSTRAINTS,
-  }));
+  const [constraints, setConstraints] = useState<SiaParetoConstraints>(() =>
+    appliedFoundryPreset
+      ? { ...appliedFoundryPreset.siaConstraints }
+      : { ...DEFAULT_SIA_PARETO_CONSTRAINTS }
+  );
   const [chartMode, setChartMode] = useState<ChartAxisMode>('latency_vs_throughput');
   const [runCounter, setRunCounter] = useState<number>(1);
   const [exportReceipt, setExportReceipt] = useState<string | null>(null);
+  const lastPresetHashRef = useRef<string | null>(appliedFoundryPreset?.presetSha256 ?? null);
+
+  useEffect(() => {
+    if (
+      !appliedFoundryPreset ||
+      appliedFoundryPreset.presetSha256 === lastPresetHashRef.current
+    ) {
+      return;
+    }
+    lastPresetHashRef.current = appliedFoundryPreset.presetSha256;
+    setWorkload(appliedFoundryPreset.siaWorkload);
+    setModelFootprintGb(appliedFoundryPreset.siaModelFootprintGb);
+    setConstraints({ ...appliedFoundryPreset.siaConstraints });
+  }, [appliedFoundryPreset]);
 
   const simResult = useMemo(
     () =>

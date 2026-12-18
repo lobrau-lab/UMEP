@@ -14,10 +14,12 @@ import {
   validatePluginSchemaIntake,
 } from '../engine/security';
 import type {
+  EngineeringSubject,
   OperatorCapabilityBundle,
   TierPromotionRecord,
   UnknownCapabilityEntry,
 } from '../engine/contracts';
+import type { ClosedLoopIncidentRecord } from '../engine/closedLoop';
 
 interface SecurityPromotionLabProps {
   promotions: TierPromotionRecord[];
@@ -25,6 +27,11 @@ interface SecurityPromotionLabProps {
   unknownCaps: UnknownCapabilityEntry[];
   onAdvancePromotion: (promotionId: string) => void;
   onAdvanceUnknownCapability: (id: string) => void;
+  subjects?: EngineeringSubject[];
+  quarantinedSubjectIds?: string[];
+  activeIncidents?: ClosedLoopIncidentRecord[];
+  onReleaseQuarantine?: (subjectId: string) => void;
+  onResolveIncident?: (incidentId: string) => void;
 }
 
 const PROMO_STAGES: TierPromotionRecord['status'][] = [
@@ -53,9 +60,20 @@ export const SecurityPromotionLab: React.FC<SecurityPromotionLabProps> = ({
   unknownCaps,
   onAdvancePromotion,
   onAdvanceUnknownCapability,
+  subjects = [],
+  quarantinedSubjectIds = [],
+  activeIncidents = [],
+  onReleaseQuarantine,
+  onResolveIncident,
 }) => {
   const [rawSchema, setRawSchema] = useState(ADVERSARIAL_SCHEMA_FIXTURES[0].payload);
   const [activeFixtureId, setActiveFixtureId] = useState(ADVERSARIAL_SCHEMA_FIXTURES[0].id);
+
+  const quarantinedSubjects = useMemo(
+    () => subjects.filter((s) => quarantinedSubjectIds.includes(s.id)),
+    [subjects, quarantinedSubjectIds]
+  );
+  const hasQuarantineHold = quarantinedSubjects.length > 0;
 
   const intakeResult = useMemo(
     () => validatePluginSchemaIntake(rawSchema, DEFAULT_SEC001_POLICY),
@@ -84,6 +102,96 @@ export const SecurityPromotionLab: React.FC<SecurityPromotionLabProps> = ({
           and progress unrecognized model formats safely.
         </p>
       </div>
+
+      {/* Closed-Loop WAL Anomaly Quarantine Gate */}
+      <section
+        data-testid="security-quarantine-panel"
+        className={`rounded-lg border overflow-hidden ${
+          hasQuarantineHold
+            ? 'border-rose-300 dark:border-rose-900 bg-rose-50/40 dark:bg-rose-950/25'
+            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+        }`}
+      >
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {hasQuarantineHold ? (
+              <ShieldAlert className="w-4 h-4 text-rose-700 dark:text-rose-400" />
+            ) : (
+              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+            )}
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+              WAL Anomaly Subject Quarantine &amp; Promotion Freeze Gate
+            </h2>
+          </div>
+          <span
+            data-testid="security-quarantine-status"
+            className={`text-xs font-mono font-semibold ${
+              hasQuarantineHold
+                ? 'text-rose-700 dark:text-rose-400'
+                : 'text-emerald-700 dark:text-emerald-400'
+            }`}
+          >
+            {hasQuarantineHold
+              ? `HOLD ACTIVE · ${quarantinedSubjects.length} QUARANTINED (PROMOTIONS LOCKED)`
+              : 'NOMINAL · 0 QUARANTINED SUBJECTS'}
+          </span>
+        </div>
+
+        {hasQuarantineHold ? (
+          <div className="divide-y divide-rose-200/70 dark:divide-rose-900/50">
+            {quarantinedSubjects.map((subj) => (
+              <div
+                key={subj.id}
+                data-testid={`quarantined-subject-${subj.id}`}
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    {subj.identity.name}{' '}
+                    <span className="font-mono text-[11px] text-rose-700 dark:text-rose-400">
+                      · QUARANTINED
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                    {subj.id} · Maturity {subj.maturity} · Owner Hash{' '}
+                    {subj.ownership.ownersHash.slice(0, 14)}…
+                  </div>
+                </div>
+                {onReleaseQuarantine && (
+                  <button
+                    type="button"
+                    data-testid={`security-release-quarantine-${subj.id}`}
+                    onClick={() => onReleaseQuarantine(subj.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Human Sign-Off: Release Quarantine</span>
+                  </button>
+                )}
+              </div>
+            ))}
+            {activeIncidents.length > 0 && onResolveIncident && (
+              <div className="px-5 py-3 bg-white/70 dark:bg-slate-900/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-rose-800 dark:text-rose-300">
+                  Linked Incident: {activeIncidents[0].incidentId} · {activeIncidents[0].headline}
+                </span>
+                <button
+                  type="button"
+                  data-testid="security-resolve-incident-btn"
+                  onClick={() => onResolveIncident(activeIncidents[0].incidentId)}
+                  className="px-3 py-1.5 text-xs font-medium rounded-md bg-rose-700 hover:bg-rose-800 text-white whitespace-nowrap"
+                >
+                  Resolve Incident &amp; Resume Paused Jobs
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="px-5 py-3 text-xs text-slate-600 dark:text-slate-400">
+            Zero subjects are currently quarantined by the SQLite WAL Anomaly Rule Engine. Tier promotions are unlocked for human sign-off.
+          </div>
+        )}
+      </section>
 
       {/* SEC-001 Interactive Adversarial Schema Sandbox */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
@@ -243,10 +351,19 @@ export const SecurityPromotionLab: React.FC<SecurityPromotionLabProps> = ({
                     {nextLabel && (
                       <button
                         type="button"
+                        data-testid={`advance-promotion-${promo.promotionId}`}
+                        disabled={hasQuarantineHold}
+                        title={
+                          hasQuarantineHold
+                            ? 'Promotion blocked while a WAL anomaly quarantine hold is active.'
+                            : undefined
+                        }
                         onClick={() => onAdvancePromotion(promo.promotionId)}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded transition-colors whitespace-nowrap"
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:bg-slate-400 dark:disabled:bg-slate-700 disabled:cursor-not-allowed rounded transition-colors whitespace-nowrap"
                       >
-                        {nextLabel === 'PROMOTED'
+                        {hasQuarantineHold
+                          ? 'Locked by Quarantine Hold'
+                          : nextLabel === 'PROMOTED'
                           ? 'Human Sign-Off -> PROMOTED'
                           : `Advance -> ${nextLabel}`}
                       </button>

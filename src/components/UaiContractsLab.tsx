@@ -276,9 +276,22 @@ const AUTHORITY_SCENARIOS: Array<{
 
 export interface UaiContractsLabProps {
   arenaOutcomes?: OutcomeSubmission[];
+  autoContainCritical?: boolean;
+  onToggleAutoContain?: (enabled: boolean) => void;
+  onTriggerWalContainment?: (
+    report: import('../engine/uai').WalAnomalyEvaluationReport,
+    triggerSource: 'auto_policy' | 'manual_containment'
+  ) => void;
+  activeIncidentCount?: number;
 }
 
-export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes = [] }) => {
+export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({
+  arenaOutcomes = [],
+  autoContainCritical = false,
+  onToggleAutoContain,
+  onTriggerWalContainment,
+  activeIncidentCount = 0,
+}) => {
   const [activeTab, setActiveTab] = useState<UaiFocusTab>('outcomes');
 
   // Tab 1: OutcomeStore & Real-Time SQLite Evidence Stream state
@@ -511,6 +524,8 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
     [anomalyReport.flaggedTraceKeys]
   );
 
+  const lastAutoContainedShaRef = useRef<string | null>(null);
+
   useEffect(() => {
     const newlyDetected: string[] = [];
     for (const alert of anomalyReport.alerts) {
@@ -536,6 +551,21 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
       pulseTimersRef.current.push(tid);
     }
   }, [anomalyReport.alerts, streamFrames.length, storeVersion]);
+
+  useEffect(() => {
+    if (!autoContainCritical || !onTriggerWalContainment) return;
+    if (anomalyReport.counts.critical === 0) return;
+    if (streamFrames.length === 0 && storeVersion === 0) return;
+    if (lastAutoContainedShaRef.current === anomalyReport.reportSha256) return;
+    lastAutoContainedShaRef.current = anomalyReport.reportSha256;
+    onTriggerWalContainment(anomalyReport, 'auto_policy');
+  }, [
+    autoContainCritical,
+    onTriggerWalContainment,
+    anomalyReport,
+    streamFrames.length,
+    storeVersion,
+  ]);
 
   const handleToggleAcknowledgeAlert = useCallback((alertId: string) => {
     setAcknowledgedAlertIds((prev) => {
@@ -1343,6 +1373,14 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
             onAcknowledgeAll={handleAcknowledgeAllAlerts}
             onInspectInWal={handleInspectAnomalyInWal}
             freshAlertIds={freshAlertIds}
+            autoContainCritical={autoContainCritical}
+            onToggleAutoContain={onToggleAutoContain}
+            onTriggerContainment={
+              onTriggerWalContainment
+                ? () => onTriggerWalContainment(anomalyReport, 'manual_containment')
+                : undefined
+            }
+            activeIncidentCount={activeIncidentCount}
           />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

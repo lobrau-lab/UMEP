@@ -32,6 +32,7 @@ import {
   Download,
   Upload,
   Radar,
+  HardDrive,
 } from 'lucide-react';
 import {
   DOMAIN_MAPPINGS,
@@ -78,8 +79,18 @@ import { EvrOmegaFoundryLab } from './components/EvrOmegaFoundryLab';
 import { RigBundleModal } from './components/RigBundleModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { WorkflowPipelineBar } from './components/WorkflowPipelineBar';
+import { ClosedLoopIncidentBanner } from './components/ClosedLoopIncidentBanner';
+import { StorageSyncModal } from './components/StorageSyncModal';
 import { sha256HexSync } from './engine/sia';
-import type { OutcomeSubmission } from './engine/uai';
+import type { OutcomeSubmission, WalAnomalyEvaluationReport } from './engine/uai';
+import type { MaximumSmartOptimizationReport } from './engine/evrOmegaFoundry';
+import {
+  buildFoundryPresetPropagation,
+  executeWalIncidentContainment,
+  resolveWalIncidentContainment,
+  type AppliedFoundryPreset,
+  type ClosedLoopIncidentRecord,
+} from './engine/closedLoop';
 import {
   buildWorkspaceSnapshot,
   validateWorkspaceSnapshotText,
@@ -123,6 +134,10 @@ interface PersistedWorkspace {
   specialization: SpecializationWorkspaceState;
   pinnedDomains: string[];
   pipelineBarCollapsed: boolean;
+  appliedFoundryPreset: AppliedFoundryPreset | null;
+  quarantinedSubjectIds: string[];
+  incidents: ClosedLoopIncidentRecord[];
+  autoContainCritical: boolean;
 }
 
 const DEFAULT_P0_CHECKS: Record<string, boolean> = {
@@ -202,6 +217,10 @@ function createInitialWorkspace(): PersistedWorkspace {
     specialization: createInitialSpecializationState(),
     pinnedDomains: ['evr_omega', 'sia', 'specialization', 'training', 'uai1'],
     pipelineBarCollapsed: false,
+    appliedFoundryPreset: null,
+    quarantinedSubjectIds: [],
+    incidents: [],
+    autoContainCritical: true,
   };
 }
 
@@ -273,6 +292,18 @@ function loadWorkspace(): PersistedWorkspace {
         typeof parsed.pipelineBarCollapsed === 'boolean'
           ? parsed.pipelineBarCollapsed
           : defaults.pipelineBarCollapsed,
+      appliedFoundryPreset:
+        parsed.appliedFoundryPreset && typeof parsed.appliedFoundryPreset === 'object'
+          ? parsed.appliedFoundryPreset
+          : null,
+      quarantinedSubjectIds: Array.isArray(parsed.quarantinedSubjectIds)
+        ? parsed.quarantinedSubjectIds.filter((id): id is string => typeof id === 'string')
+        : [],
+      incidents: Array.isArray(parsed.incidents) ? parsed.incidents : [],
+      autoContainCritical:
+        typeof parsed.autoContainCritical === 'boolean'
+          ? parsed.autoContainCritical
+          : defaults.autoContainCritical,
     };
   } catch {
     return createInitialWorkspace();
@@ -340,6 +371,7 @@ export default function App() {
   const [aneHandoff, setAneHandoff] = useState<AneHandoffPayload | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [rigBundleOpen, setRigBundleOpen] = useState(false);
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [arenaOutcomes, setArenaOutcomes] = useState<OutcomeSubmission[]>([]);
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [lastHandoffNote, setLastHandoffNote] = useState<string | null>(null);
@@ -458,7 +490,7 @@ export default function App() {
 
   const handleSignalJob = (
     jobId: string,
-    signal: 'SIGUSR1_CHECKPOINT' | 'SIGINT_CANCEL' | 'STEP_ADVANCE'
+    signal: 'SIGUSR1_CHECKPOINT' | 'SIGINT_CANCEL' | 'STEP_ADVANCE' | 'RESUME_INCIDENT'
   ) => {
     setState((prev) => ({
       ...prev,
@@ -469,6 +501,13 @@ export default function App() {
         }
         if (signal === 'SIGINT_CANCEL') {
           return { ...j, outcome: 'CANCELLED', tokensPerSec: 0 };
+        }
+        if (signal === 'RESUME_INCIDENT') {
+          return {
+            ...j,
+            outcome: 'PROCESSING',
+            tokensPerSec: j.tokensPerSec > 0 ? j.tokensPerSec : 124,
+          };
         }
         if (j.outcome === 'WARMING_UP') {
           return {
@@ -486,6 +525,98 @@ export default function App() {
           outcome: nextStep >= j.totalSteps ? 'AWAITING_REVIEW' : 'PROCESSING',
         };
       }),
+    }));
+  };
+
+  const handleApplyFoundryPreset = (
+    report: MaximumSmartOptimizationReport,
+    options: { stageTrainingJob: boolean }
+  ) => {
+    const propagated = buildFoundryPresetPropagation(report, {
+      stageTrainingJob: options.stageTrainingJob,
+      existingJobsCount: state.jobs.length,
+    });
+    if (!propagated) return;
+    const { preset, stagedJob } = propagated;
+
+    setState((prev) => ({
+      ...prev,
+      appliedFoundryPreset: preset,
+      specialization: {
+        ...prev.specialization,
+        mode: preset.recommendedSpecMode,
+        hybridCodeRatio: preset.recommendedHybridCodeRatio,
+        prunerCfg: {
+          ...prev.specialization.prunerCfg,
+          ...preset.specializationPrunerPatch,
+        },
+        trainingCfg: {
+          ...prev.specialization.trainingCfg,
+          ...preset.specializationTrainingPatch,
+        },
+      },
+      jobs: stagedJob
+        ? [stagedJob, ...prev.jobs.filter((j) => j.jobId !== stagedJob.jobId)]
+        : prev.jobs,
+    }));
+
+    setLastHandoffNote(
+      `Applied ${preset.presetId} (${preset.candidateName}) across Specialization (${preset.vocabSize.toLocaleString()} vocab), SIA (${preset.siaTargetNodeId}),${
+        stagedJob ? ` and staged Training lease ${stagedJob.jobId}` : ' and Training config'
+      }.`
+    );
+  };
+
+  const handleTriggerWalContainment = (
+    report: WalAnomalyEvaluationReport,
+    triggerSource: 'auto_policy' | 'manual_containment'
+  ) => {
+    setState((prev) => {
+      const exec = executeWalIncidentContainment({
+        report,
+        subjects: prev.subjects,
+        jobs: prev.jobs,
+        quarantinedSubjectIds: prev.quarantinedSubjectIds,
+        triggerSource,
+      });
+      if (!exec) return prev;
+      return {
+        ...prev,
+        jobs: exec.updatedJobs,
+        quarantinedSubjectIds: exec.nextQuarantinedSubjectIds,
+        incidents: [
+          exec.incident,
+          ...prev.incidents.filter((i) => i.incidentId !== exec.incident.incidentId),
+        ],
+      };
+    });
+  };
+
+  const handleResolveIncident = (incidentId: string) => {
+    setState((prev) => {
+      const target = prev.incidents.find((i) => i.incidentId === incidentId);
+      if (!target) return prev;
+      const res = resolveWalIncidentContainment({
+        incident: target,
+        jobs: prev.jobs,
+        quarantinedSubjectIds: prev.quarantinedSubjectIds,
+        otherActiveIncidents: prev.incidents.filter((i) => i.incidentId !== incidentId),
+      });
+      return {
+        ...prev,
+        jobs: res.updatedJobs,
+        quarantinedSubjectIds: res.nextQuarantinedSubjectIds,
+        incidents: prev.incidents.map((i) =>
+          i.incidentId === incidentId ? res.resolvedIncident : i
+        ),
+      };
+    });
+  };
+
+  const handleReleaseQuarantine = (subjectId: string) => {
+    setState((prev) => ({
+      ...prev,
+      quarantinedSubjectIds: prev.quarantinedSubjectIds.filter((id) => id !== subjectId),
     }));
   };
 
@@ -1073,6 +1204,16 @@ export default function App() {
             />
             <button
               type="button"
+              data-testid="open-storage-sync-btn"
+              onClick={() => setStorageModalOpen(true)}
+              title={`Local-First Active · Autosaved ${lastAutosavedAt}Z · Signed JSON & optional Cloud connectors`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <HardDrive className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Storage</span>
+            </button>
+            <button
+              type="button"
               data-testid="workspace-backup-export-btn"
               onClick={handleExportWorkspaceBackup}
               title={`Autosaved ${lastAutosavedAt}Z · Export full SHA-256 JSON backup`}
@@ -1156,6 +1297,13 @@ export default function App() {
           lastHandoffNote={lastHandoffNote}
         />
 
+        {/* Global Closed-Loop Incident Containment Banner */}
+        <ClosedLoopIncidentBanner
+          incidents={state.incidents}
+          onResolveIncident={handleResolveIncident}
+          onNavigateDomain={navigateDomain}
+        />
+
         {backupNotice && (
           <div
             data-testid="workspace-backup-notice"
@@ -1216,6 +1364,8 @@ export default function App() {
                 setAneHandoff(payload);
                 navigateDomain('optimization');
               }}
+              appliedFoundryPreset={state.appliedFoundryPreset}
+              quarantinedSubjectIds={state.quarantinedSubjectIds}
             />
           )}
           {state.activeDomain === 'surgery' && <SurgeryLab subjects={state.subjects} />}
@@ -1240,6 +1390,11 @@ export default function App() {
               unknownCaps={state.unknownCaps}
               onAdvancePromotion={handleAdvancePromotion}
               onAdvanceUnknownCapability={handleAdvanceUnknown}
+              subjects={state.subjects}
+              quarantinedSubjectIds={state.quarantinedSubjectIds}
+              activeIncidents={state.incidents.filter((i) => i.status === 'ACTIVE')}
+              onReleaseQuarantine={handleReleaseQuarantine}
+              onResolveIncident={handleResolveIncident}
             />
           )}
           {state.activeDomain === 'registry' && (
@@ -1254,7 +1409,17 @@ export default function App() {
             />
           )}
           {state.activeDomain === 'dtevolve' && <DecisionTreeFactoryLab />}
-          {state.activeDomain === 'uai1' && <UaiContractsLab arenaOutcomes={arenaOutcomes} />}
+          {state.activeDomain === 'uai1' && (
+            <UaiContractsLab
+              arenaOutcomes={arenaOutcomes}
+              autoContainCritical={state.autoContainCritical}
+              onToggleAutoContain={(enabled) =>
+                setState((prev) => ({ ...prev, autoContainCritical: enabled }))
+              }
+              onTriggerWalContainment={handleTriggerWalContainment}
+              activeIncidentCount={state.incidents.filter((i) => i.status === 'ACTIVE').length}
+            />
+          )}
           {state.activeDomain === 'specialization' && (
             <SpecializationWorkbench
               mode={state.specialization.mode}
@@ -1319,14 +1484,19 @@ export default function App() {
                   specialization: { ...prev.specialization, trainingCfg: nextTrain },
                 }))
               }
+              appliedFoundryPreset={state.appliedFoundryPreset}
             />
           )}
-          {state.activeDomain === 'sia' && <SiaWorkbench />}
+          {state.activeDomain === 'sia' && (
+            <SiaWorkbench appliedFoundryPreset={state.appliedFoundryPreset} />
+          )}
           {state.activeDomain === 'evr_omega' && (
             <EvrOmegaFoundryLab
               onAddDataset={handleAddDataset}
               onNavigateDomain={navigateDomain}
               onOpenRigBundle={() => setRigBundleOpen(true)}
+              appliedFoundryPreset={state.appliedFoundryPreset}
+              onApplyFoundryPreset={handleApplyFoundryPreset}
             />
           )}
         </main>
@@ -1357,6 +1527,19 @@ export default function App() {
         selectedLanguages={state.specialization.selectedLanguages}
         prunerCfg={state.specialization.prunerCfg}
         trainingCfg={state.specialization.trainingCfg}
+      />
+
+      <StorageSyncModal
+        open={storageModalOpen}
+        onClose={() => setStorageModalOpen(false)}
+        lastAutosavedAt={lastAutosavedAt}
+        subjects={state.subjects}
+        jobs={state.jobs}
+        incidents={state.incidents}
+        appliedPreset={state.appliedFoundryPreset}
+        quarantinedCount={state.quarantinedSubjectIds.length}
+        onExportBackup={handleExportWorkspaceBackup}
+        onTriggerImportBackup={() => backupFileInputRef.current?.click()}
       />
     </div>
   );

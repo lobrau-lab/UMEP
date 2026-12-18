@@ -37,6 +37,7 @@ import {
   parseHardwareLogText,
   type CollectorTargetId,
 } from '../engine/telemetryBridge';
+import type { AppliedFoundryPreset } from '../engine/closedLoop';
 
 const HISTORY_WINDOW = 24;
 
@@ -137,16 +138,50 @@ const Sparkline: React.FC<{
 
 export interface SiaHardwareProfilerProps {
   onOpenBatchPareto?: () => void;
+  appliedFoundryPreset?: AppliedFoundryPreset | null;
 }
 
-export const SiaHardwareProfiler: React.FC<SiaHardwareProfilerProps> = ({ onOpenBatchPareto }) => {
+export const SiaHardwareProfiler: React.FC<SiaHardwareProfilerProps> = ({
+  onOpenBatchPareto,
+  appliedFoundryPreset = null,
+}) => {
   const [sourceMode, setSourceMode] = useState<ProfilerSourceMode>('simulated');
-  const [nodeId, setNodeId] = useState<HardwareProfilerNodeId>('rtx5070');
-  const [workload, setWorkload] = useState<HardwareExecutionWorkload>('decode_int4_awq');
+  const [nodeId, setNodeId] = useState<HardwareProfilerNodeId>(
+    () => appliedFoundryPreset?.siaTargetNodeId ?? 'rtx5070'
+  );
+  const [workload, setWorkload] = useState<HardwareExecutionWorkload>(
+    () => appliedFoundryPreset?.siaWorkload ?? 'decode_int4_awq'
+  );
   const [isRunning, setIsRunning] = useState(true);
   const [simHistory, setSimHistory] = useState<HardwareProfilerSample[]>(() =>
-    buildInitialHistory('rtx5070', 'decode_int4_awq', 8)
+    buildInitialHistory(
+      appliedFoundryPreset?.siaTargetNodeId ?? 'rtx5070',
+      appliedFoundryPreset?.siaWorkload ?? 'decode_int4_awq',
+      8
+    )
   );
+  const lastSyncedPresetHashRef = useRef<string | null>(
+    appliedFoundryPreset?.presetSha256 ?? null
+  );
+
+  useEffect(() => {
+    if (
+      !appliedFoundryPreset ||
+      appliedFoundryPreset.presetSha256 === lastSyncedPresetHashRef.current
+    ) {
+      return;
+    }
+    lastSyncedPresetHashRef.current = appliedFoundryPreset.presetSha256;
+    setNodeId(appliedFoundryPreset.siaTargetNodeId);
+    setWorkload(appliedFoundryPreset.siaWorkload);
+    setSimHistory(
+      buildInitialHistory(
+        appliedFoundryPreset.siaTargetNodeId,
+        appliedFoundryPreset.siaWorkload,
+        8
+      )
+    );
+  }, [appliedFoundryPreset]);
 
   // Imported Log File state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
