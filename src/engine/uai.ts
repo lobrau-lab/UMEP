@@ -4502,6 +4502,513 @@ export function buildUaiTelemetrySeries(
   };
 }
 
+// ============================================================================
+// Automated SQLite WAL Anomaly Detection Rule Engine
+// ============================================================================
+
+export type WalAnomalySeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM';
+
+export type WalAnomalyRuleId =
+  | 'CRYPTO_VERIFICATION_FAILURE'
+  | 'HIGH_LATENCY_SPIKE'
+  | 'CRYPTO_SPEED_DEGRADATION'
+  | 'CONSECUTIVE_FAILURE_BURST';
+
+export interface WalAnomalyRuleThresholds {
+  maxExecutionLatencyMs: number;
+  latencySpikeMultiplier: number;
+  minCryptoVerifySpeedOps: number;
+  maxCryptoVerifyMs: number;
+  maxConsecutiveFailures: number;
+  flagUnverifiedNulls: boolean;
+  enabledRules: Record<WalAnomalyRuleId, boolean>;
+}
+
+export const DEFAULT_WAL_ANOMALY_THRESHOLDS: WalAnomalyRuleThresholds = {
+  maxExecutionLatencyMs: 900,
+  latencySpikeMultiplier: 2.2,
+  minCryptoVerifySpeedOps: 780,
+  maxCryptoVerifyMs: 1.35,
+  maxConsecutiveFailures: 2,
+  flagUnverifiedNulls: false,
+  enabledRules: {
+    CRYPTO_VERIFICATION_FAILURE: true,
+    HIGH_LATENCY_SPIKE: true,
+    CRYPTO_SPEED_DEGRADATION: true,
+    CONSECUTIVE_FAILURE_BURST: true,
+  },
+};
+
+export const WAL_ANOMALY_THRESHOLD_PRESETS: Array<{
+  id: 'balanced_prod' | 'strict_zero_trust' | 'relaxed_batch';
+  label: string;
+  description: string;
+  thresholds: WalAnomalyRuleThresholds;
+}> = [
+  {
+    id: 'balanced_prod',
+    label: 'Balanced Prod',
+    description: '900ms latency cap, 2.2x spike guard, 780 verif/s crypto floor',
+    thresholds: DEFAULT_WAL_ANOMALY_THRESHOLDS,
+  },
+  {
+    id: 'strict_zero_trust',
+    label: 'Strict Zero-Trust',
+    description: '500ms cap, 1.6x spike guard, 950 verif/s floor + flag null verifications',
+    thresholds: {
+      maxExecutionLatencyMs: 500,
+      latencySpikeMultiplier: 1.6,
+      minCryptoVerifySpeedOps: 950,
+      maxCryptoVerifyMs: 1.05,
+      maxConsecutiveFailures: 1,
+      flagUnverifiedNulls: true,
+      enabledRules: {
+        CRYPTO_VERIFICATION_FAILURE: true,
+        HIGH_LATENCY_SPIKE: true,
+        CRYPTO_SPEED_DEGRADATION: true,
+        CONSECUTIVE_FAILURE_BURST: true,
+      },
+    },
+  },
+  {
+    id: 'relaxed_batch',
+    label: 'Relaxed Batch',
+    description: '1200ms soak cap, 3.0x spike guard, 600 verif/s floor',
+    thresholds: {
+      maxExecutionLatencyMs: 1200,
+      latencySpikeMultiplier: 3.0,
+      minCryptoVerifySpeedOps: 600,
+      maxCryptoVerifyMs: 1.8,
+      maxConsecutiveFailures: 3,
+      flagUnverifiedNulls: false,
+      enabledRules: {
+        CRYPTO_VERIFICATION_FAILURE: true,
+        HIGH_LATENCY_SPIKE: true,
+        CRYPTO_SPEED_DEGRADATION: true,
+        CONSECUTIVE_FAILURE_BURST: true,
+      },
+    },
+  },
+];
+
+export interface WalAnomalyAlert {
+  alertId: string;
+  ruleId: WalAnomalyRuleId;
+  severity: WalAnomalySeverity;
+  source: 'outcome_wal' | 'execution_trace' | 'window_burst';
+  recordId: string;
+  traceId: string;
+  taskId: string;
+  attemptId: number;
+  title: string;
+  reason: string;
+  measuredValue: string;
+  thresholdValue: string;
+  digestShort: string;
+  detectedAt: string;
+}
+
+export interface WalAnomalyEvaluationReport {
+  alerts: WalAnomalyAlert[];
+  flaggedOutcomeIds: string[];
+  flaggedTraceKeys: string[];
+  counts: {
+    total: number;
+    critical: number;
+    high: number;
+    medium: number;
+    cryptoFailures: number;
+    latencySpikes: number;
+    speedDegradations: number;
+    failureBursts: number;
+  };
+  evaluatedOutcomes: number;
+  evaluatedTraces: number;
+  rollingMedianLatencyMs: number;
+  reportSha256: string;
+}
+
+const SEVERITY_RANK: Record<WalAnomalySeverity, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+};
+
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const med = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  return Math.round(med * 10) / 10;
+}
+
+/**
+ * Automated SQLite WAL Evidence Ledger Anomaly Detection Rule Engine.
+ * Evaluates cryptographic verification failures (digest integrity, 409 WAL collisions,
+ * 422 allowlist leaks, verified=false outcomes), high-latency execution spikes (hard cap
+ * + rolling median multiplier), crypto verification speed degradation, and failure bursts.
+ */
+export function evaluateWalAnomalyRules(
+  outcomes: StoredOutcome[],
+  streamFrames: ProcessedStreamFrame[],
+  thresholds: WalAnomalyRuleThresholds = DEFAULT_WAL_ANOMALY_THRESHOLDS
+): WalAnomalyEvaluationReport {
+  const alerts: WalAnomalyAlert[] = [];
+  const flaggedOutcomeIdSet = new Set<string>();
+  const flaggedTraceKeySet = new Set<string>();
+
+  const makeAlertId = (ruleId: WalAnomalyRuleId, recordId: string, qualifier: string): string =>
+    `anm-${sha256Hex(`${ruleId}|${recordId}|${qualifier}`).slice(0, 10)}`;
+
+  const telemetry = buildUaiTelemetrySeries(outcomes, streamFrames, thresholds.maxExecutionLatencyMs);
+  const rollingMedianLatencyMs = computeMedian(telemetry.points.map((p) => p.executionLatencyMs));
+
+  const orderedOutcomes = [...outcomes].sort((a, b) => {
+    if (a.recorded_at !== b.recorded_at) return a.recorded_at.localeCompare(b.recorded_at);
+    return a.outcome_id.localeCompare(b.outcome_id);
+  });
+  const orderedFrames = [...streamFrames].sort((a, b) => a.frameNo - b.frameNo);
+
+  // --------------------------------------------------------------------------
+  // Rule 1: Cryptographic Verification Failures & WAL Integrity Violations
+  // --------------------------------------------------------------------------
+  if (thresholds.enabledRules.CRYPTO_VERIFICATION_FAILURE) {
+    for (const row of orderedOutcomes) {
+      const expectedCanonicalId = deriveOutcomeId(row.trace_id, row.task_id, row.attempt_id);
+      const idTampered = row.outcome_id !== expectedCanonicalId;
+      const hashMalformed = !UAI_SHA256_REGEX.test(row.payload_hash);
+
+      if (idTampered || hashMalformed) {
+        flaggedOutcomeIdSet.add(row.outcome_id);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_VERIFICATION_FAILURE', row.outcome_id, 'integrity'),
+          ruleId: 'CRYPTO_VERIFICATION_FAILURE',
+          severity: 'CRITICAL',
+          source: 'outcome_wal',
+          recordId: row.outcome_id,
+          traceId: row.trace_id,
+          taskId: row.task_id,
+          attemptId: row.attempt_id,
+          title: 'Cryptographic WAL Digest / Canonical ID Mismatch',
+          reason: idTampered
+            ? `Stored outcome_id (${row.outcome_id.slice(0, 12)}…) diverges from canonical SHA-256 tuple (${expectedCanonicalId.slice(0, 12)}…).`
+            : `Payload hash failed 64-hex SHA-256 format validation.`,
+          measuredValue: idTampered ? 'ID_MISMATCH' : 'INVALID_SHA256',
+          thresholdValue: 'Exact SHA-256 Match',
+          digestShort: row.payload_hash.slice(0, 12),
+          detectedAt: row.recorded_at,
+        });
+      } else if (row.verified === false) {
+        flaggedOutcomeIdSet.add(row.outcome_id);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_VERIFICATION_FAILURE', row.outcome_id, 'verified_false'),
+          ruleId: 'CRYPTO_VERIFICATION_FAILURE',
+          severity: 'HIGH',
+          source: 'outcome_wal',
+          recordId: row.outcome_id,
+          traceId: row.trace_id,
+          taskId: row.task_id,
+          attemptId: row.attempt_id,
+          title: 'Post-Write Cryptographic Verification Failed (verified=false)',
+          reason: `Durable WAL commit for ${row.task_id} (att ${row.attempt_id}) recorded verified=false under ${row.tier}.`,
+          measuredValue: 'verified=false',
+          thresholdValue: 'verified=true',
+          digestShort: row.payload_hash.slice(0, 12),
+          detectedAt: row.recorded_at,
+        });
+      } else if (thresholds.flagUnverifiedNulls && row.verified === null) {
+        flaggedOutcomeIdSet.add(row.outcome_id);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_VERIFICATION_FAILURE', row.outcome_id, 'verified_null'),
+          ruleId: 'CRYPTO_VERIFICATION_FAILURE',
+          severity: 'MEDIUM',
+          source: 'outcome_wal',
+          recordId: row.outcome_id,
+          traceId: row.trace_id,
+          taskId: row.task_id,
+          attemptId: row.attempt_id,
+          title: 'Unverified WAL Commit Under Strict Zero-Trust Policy (verified=null)',
+          reason: `Task ${row.task_id} committed without an independent post-write verifier event (null preserved).`,
+          measuredValue: 'verified=null',
+          thresholdValue: 'Mandatory Verifier',
+          digestShort: row.payload_hash.slice(0, 12),
+          detectedAt: row.recorded_at,
+        });
+      }
+    }
+
+    for (const frame of orderedFrames) {
+      const traceKey = `${frame.frameNo}-${frame.streamId}`;
+      if (frame.stageReached === 'ALLOWLIST_REJECTED' || frame.httpStatus === 422) {
+        flaggedTraceKeySet.add(traceKey);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_VERIFICATION_FAILURE', traceKey, 'allowlist_422'),
+          ruleId: 'CRYPTO_VERIFICATION_FAILURE',
+          severity: 'CRITICAL',
+          source: 'execution_trace',
+          recordId: traceKey,
+          traceId: frame.trace_id,
+          taskId: frame.task_id,
+          attemptId: frame.attempt_id,
+          title: 'Allowlist / Secret-Leak Rejection (HTTP 422)',
+          reason: `Frame #${String(frame.frameNo).padStart(2, '0')} (${frame.tool_name}) rejected by metadata allowlist set-intersection guard.`,
+          measuredValue: `HTTP ${frame.httpStatus}`,
+          thresholdValue: 'Metadata-Only Allowlist',
+          digestShort: frame.digestShort,
+          detectedAt: frame.emittedAt,
+        });
+      } else if (frame.stageReached === 'WAL_CONFLICT_NOOP' || frame.httpStatus === 409) {
+        flaggedTraceKeySet.add(traceKey);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_VERIFICATION_FAILURE', traceKey, 'conflict_409'),
+          ruleId: 'CRYPTO_VERIFICATION_FAILURE',
+          severity: 'CRITICAL',
+          source: 'execution_trace',
+          recordId: traceKey,
+          traceId: frame.trace_id,
+          taskId: frame.task_id,
+          attemptId: frame.attempt_id,
+          title: 'SQLite WAL Cryptographic Payload Hash Collision (HTTP 409)',
+          reason: `Frame #${String(frame.frameNo).padStart(2, '0')} attempted conflicting overwrite on ${frame.task_id} (att ${frame.attempt_id}); WAL mutation blocked.`,
+          measuredValue: 'HTTP 409 Conflict',
+          thresholdValue: 'Immutable payload_hash',
+          digestShort: frame.digestShort,
+          detectedAt: frame.emittedAt,
+        });
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Rule 2: High-Latency Execution Spikes (Hard Cap + Rolling Median Multiplier)
+  // --------------------------------------------------------------------------
+  if (thresholds.enabledRules.HIGH_LATENCY_SPIKE) {
+    const spikeDynamicFloor =
+      rollingMedianLatencyMs > 0
+        ? Math.round(rollingMedianLatencyMs * thresholds.latencySpikeMultiplier * 10) / 10
+        : thresholds.maxExecutionLatencyMs;
+
+    // Evaluate live stream frames first
+    for (const frame of orderedFrames) {
+      const traceKey = `${frame.frameNo}-${frame.streamId}`;
+      const exceedsHardCap = frame.executionLatencyMs > thresholds.maxExecutionLatencyMs;
+      const exceedsMultiplier =
+        rollingMedianLatencyMs > 0 &&
+        frame.executionLatencyMs > spikeDynamicFloor &&
+        frame.executionLatencyMs >= 250;
+
+      if (exceedsHardCap || exceedsMultiplier) {
+        flaggedTraceKeySet.add(traceKey);
+        const ratio =
+          rollingMedianLatencyMs > 0
+            ? (frame.executionLatencyMs / rollingMedianLatencyMs).toFixed(2)
+            : '1.00';
+        const isCritical = frame.executionLatencyMs >= thresholds.maxExecutionLatencyMs * 1.25;
+        alerts.push({
+          alertId: makeAlertId('HIGH_LATENCY_SPIKE', traceKey, 'latency'),
+          ruleId: 'HIGH_LATENCY_SPIKE',
+          severity: isCritical ? 'CRITICAL' : 'HIGH',
+          source: 'execution_trace',
+          recordId: traceKey,
+          traceId: frame.trace_id,
+          taskId: frame.task_id,
+          attemptId: frame.attempt_id,
+          title: `High-Latency Execution Spike (${frame.tool_name})`,
+          reason: exceedsHardCap
+            ? `Frame #${String(frame.frameNo).padStart(2, '0')} took ${frame.executionLatencyMs.toFixed(1)} ms (> ${thresholds.maxExecutionLatencyMs} ms cap · ${ratio}x median).`
+            : `Frame #${String(frame.frameNo).padStart(2, '0')} spiked to ${frame.executionLatencyMs.toFixed(1)} ms (${ratio}x rolling median ${rollingMedianLatencyMs.toFixed(1)} ms).`,
+          measuredValue: `${frame.executionLatencyMs.toFixed(1)} ms`,
+          thresholdValue: `<= ${thresholds.maxExecutionLatencyMs} ms (${thresholds.latencySpikeMultiplier.toFixed(1)}x)`,
+          digestShort: frame.digestShort,
+          detectedAt: frame.emittedAt,
+        });
+      }
+    }
+
+    // Also evaluate baseline/manual WAL points from telemetry series
+    const outcomeByPrefix = new Map<string, StoredOutcome>();
+    for (const row of orderedOutcomes) {
+      outcomeByPrefix.set(row.payload_hash.slice(0, 12), row);
+    }
+    for (const pt of telemetry.points) {
+      if (pt.source === 'live_stream') continue;
+      const exceedsHardCap = pt.executionLatencyMs > thresholds.maxExecutionLatencyMs;
+      const exceedsMultiplier =
+        rollingMedianLatencyMs > 0 &&
+        pt.executionLatencyMs > spikeDynamicFloor &&
+        pt.executionLatencyMs >= 250;
+      if (exceedsHardCap || exceedsMultiplier) {
+        const matchedRow = outcomeByPrefix.get(pt.digestShort);
+        const recId = matchedRow ? matchedRow.outcome_id : pt.label;
+        if (matchedRow) flaggedOutcomeIdSet.add(matchedRow.outcome_id);
+        const ratio =
+          rollingMedianLatencyMs > 0
+            ? (pt.executionLatencyMs / rollingMedianLatencyMs).toFixed(2)
+            : '1.00';
+        alerts.push({
+          alertId: makeAlertId('HIGH_LATENCY_SPIKE', recId, 'wal_latency'),
+          ruleId: 'HIGH_LATENCY_SPIKE',
+          severity: pt.executionLatencyMs >= thresholds.maxExecutionLatencyMs * 1.25 ? 'CRITICAL' : 'HIGH',
+          source: 'outcome_wal',
+          recordId: recId,
+          traceId: matchedRow?.trace_id ?? pt.digestShort,
+          taskId: pt.taskId,
+          attemptId: pt.attemptId,
+          title: `WAL Execution Latency Spike (${pt.label})`,
+          reason: `Durable WAL record ${pt.taskId} (att ${pt.attemptId}) measured ${pt.executionLatencyMs.toFixed(1)} ms (> ${thresholds.maxExecutionLatencyMs} ms cap · ${ratio}x median).`,
+          measuredValue: `${pt.executionLatencyMs.toFixed(1)} ms`,
+          thresholdValue: `<= ${thresholds.maxExecutionLatencyMs} ms`,
+          digestShort: pt.digestShort,
+          detectedAt: pt.emittedAt,
+        });
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Rule 3: Cryptographic Verification Speed Degradation
+  // --------------------------------------------------------------------------
+  if (thresholds.enabledRules.CRYPTO_SPEED_DEGRADATION) {
+    for (const frame of orderedFrames) {
+      const traceKey = `${frame.frameNo}-${frame.streamId}`;
+      const slowSpeed = frame.cryptoVerifySpeedOps < thresholds.minCryptoVerifySpeedOps;
+      const slowDuration = frame.cryptoVerifyMs > thresholds.maxCryptoVerifyMs;
+      if (slowSpeed || slowDuration) {
+        flaggedTraceKeySet.add(traceKey);
+        alerts.push({
+          alertId: makeAlertId('CRYPTO_SPEED_DEGRADATION', traceKey, 'crypto_speed'),
+          ruleId: 'CRYPTO_SPEED_DEGRADATION',
+          severity: 'MEDIUM',
+          source: 'execution_trace',
+          recordId: traceKey,
+          traceId: frame.trace_id,
+          taskId: frame.task_id,
+          attemptId: frame.attempt_id,
+          title: 'SHA-256 Verification Throughput Drop',
+          reason: `Frame #${String(frame.frameNo).padStart(2, '0')} verified at ${frame.cryptoVerifySpeedOps.toFixed(1)} verif/s (${frame.cryptoVerifyMs.toFixed(2)} ms), breaching ${thresholds.minCryptoVerifySpeedOps} verif/s / ${thresholds.maxCryptoVerifyMs.toFixed(2)} ms bounds.`,
+          measuredValue: `${frame.cryptoVerifySpeedOps.toFixed(0)} verif/s (${frame.cryptoVerifyMs.toFixed(2)} ms)`,
+          thresholdValue: `>= ${thresholds.minCryptoVerifySpeedOps} verif/s`,
+          digestShort: frame.digestShort,
+          detectedAt: frame.emittedAt,
+        });
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // Rule 4: Consecutive Verification / Protocol Failure Burst
+  // --------------------------------------------------------------------------
+  if (thresholds.enabledRules.CONSECUTIVE_FAILURE_BURST && thresholds.maxConsecutiveFailures >= 1) {
+    const failedEventCount =
+      orderedOutcomes.filter((o) => o.verified === false).length +
+      orderedFrames.filter((f) => f.httpStatus >= 400).length;
+
+    if (failedEventCount >= thresholds.maxConsecutiveFailures) {
+      const latestFrame = orderedFrames[orderedFrames.length - 1];
+      const latestOutcome = orderedOutcomes[orderedOutcomes.length - 1];
+      const anchorTrace = latestFrame?.trace_id ?? latestOutcome?.trace_id ?? SEED_TRACE_A;
+      const anchorTask = latestFrame?.task_id ?? latestOutcome?.task_id ?? 'wal-window';
+      const anchorDigest = latestFrame?.digestShort ?? latestOutcome?.payload_hash.slice(0, 12) ?? '000000000000';
+      const anchorTime = latestFrame?.emittedAt ?? latestOutcome?.recorded_at ?? '2026-12-18T00:00:00Z';
+
+      alerts.push({
+        alertId: makeAlertId('CONSECUTIVE_FAILURE_BURST', `${failedEventCount}`, 'burst'),
+        ruleId: 'CONSECUTIVE_FAILURE_BURST',
+        severity: failedEventCount >= thresholds.maxConsecutiveFailures + 2 ? 'CRITICAL' : 'HIGH',
+        source: 'window_burst',
+        recordId: `burst-${failedEventCount}`,
+        traceId: anchorTrace,
+        taskId: anchorTask,
+        attemptId: latestFrame?.attempt_id ?? latestOutcome?.attempt_id ?? 0,
+        title: `Verification & Protocol Failure Burst (${failedEventCount} Events)`,
+        reason: `Active WAL window accumulated ${failedEventCount} verification failures or 409/422 rejections (threshold >= ${thresholds.maxConsecutiveFailures}).`,
+        measuredValue: `${failedEventCount} failures`,
+        thresholdValue: `< ${thresholds.maxConsecutiveFailures} allowed`,
+        digestShort: anchorDigest,
+        detectedAt: anchorTime,
+      });
+    }
+  }
+
+  // Deterministic severity-first sorting
+  alerts.sort((a, b) => {
+    const sevDiff = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
+    if (sevDiff !== 0) return sevDiff;
+    if (a.detectedAt !== b.detectedAt) return b.detectedAt.localeCompare(a.detectedAt);
+    return a.alertId.localeCompare(b.alertId);
+  });
+
+  const counts = {
+    total: alerts.length,
+    critical: alerts.filter((a) => a.severity === 'CRITICAL').length,
+    high: alerts.filter((a) => a.severity === 'HIGH').length,
+    medium: alerts.filter((a) => a.severity === 'MEDIUM').length,
+    cryptoFailures: alerts.filter((a) => a.ruleId === 'CRYPTO_VERIFICATION_FAILURE').length,
+    latencySpikes: alerts.filter((a) => a.ruleId === 'HIGH_LATENCY_SPIKE').length,
+    speedDegradations: alerts.filter((a) => a.ruleId === 'CRYPTO_SPEED_DEGRADATION').length,
+    failureBursts: alerts.filter((a) => a.ruleId === 'CONSECUTIVE_FAILURE_BURST').length,
+  };
+
+  const reportSha256 = sha256Hex(
+    canonicalJson({
+      thresholds,
+      counts,
+      alerts: alerts.map((a) => [a.alertId, a.ruleId, a.severity, a.recordId, a.measuredValue]),
+    })
+  );
+
+  return {
+    alerts,
+    flaggedOutcomeIds: Array.from(flaggedOutcomeIdSet),
+    flaggedTraceKeys: Array.from(flaggedTraceKeySet),
+    counts,
+    evaluatedOutcomes: orderedOutcomes.length,
+    evaluatedTraces: orderedFrames.length,
+    rollingMedianLatencyMs,
+    reportSha256,
+  };
+}
+
+export interface WalAnomalyReportExport {
+  filename: string;
+  mimeType: 'application/json;charset=utf-8';
+  content: string;
+  alertCount: number;
+  artifactSha256: string;
+  generatedAt: string;
+}
+
+export function exportWalAnomalyReportJson(
+  report: WalAnomalyEvaluationReport,
+  thresholds: WalAnomalyRuleThresholds,
+  generatedAt = '2026-12-18T12:15:00.000Z'
+): WalAnomalyReportExport {
+  const payloadBody = {
+    schema_version: 'UAI-1-WAL-ANOMALY-REPORT-v1',
+    engine_version: UAI_ENGINE_VERSION,
+    generated_at: generatedAt,
+    thresholds,
+    counts: report.counts,
+    rolling_median_latency_ms: report.rollingMedianLatencyMs,
+    evaluated_outcomes: report.evaluatedOutcomes,
+    evaluated_traces: report.evaluatedTraces,
+    report_sha256: report.reportSha256,
+    alerts: report.alerts,
+  };
+  const artifactSha256 = sha256Hex(canonicalJson(payloadBody));
+  const content = JSON.stringify({ ...payloadBody, artifact_sha256: artifactSha256 }, null, 2) + '\n';
+
+  return {
+    filename: `sqlite_wal_anomaly_alerts_${artifactSha256.slice(0, 8)}.json`,
+    mimeType: 'application/json;charset=utf-8',
+    content,
+    alertCount: report.alerts.length,
+    artifactSha256,
+    generatedAt,
+  };
+}
+
+
 
 
 

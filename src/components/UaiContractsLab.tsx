@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_AUTHORITY_RULES,
+  DEFAULT_WAL_ANOMALY_THRESHOLDS,
   DEFAULT_WAL_EXPORT_COLUMNS,
   DEMO_CONFIG_SHA256,
   DEMO_EVR_BEARER_TOKEN,
@@ -48,6 +49,7 @@ import {
   deriveSubseed,
   evaluateAuthority,
   evaluateDualPopulationWilsonScenario,
+  evaluateWalAnomalyRules,
   exportWalEvidenceLedgerArtifact,
   filterWalEvidenceLedger,
   generateEvrUai1SpecArtifacts,
@@ -70,11 +72,13 @@ import {
   type OutcomesJsonlFaultPreset,
   type ProcessedStreamFrame,
   type SignedAuditReportExport,
+  type WalAnomalyRuleThresholds,
   type WalExportColumnId,
   type WalLedgerExportArtifact,
   type WalLedgerSeverityFilter,
 } from '../engine/uai';
 import { EvrUcgiArchitecturePanel } from './EvrUcgiArchitecturePanel';
+import { UaiAnomalyRuleEnginePanel } from './UaiAnomalyRuleEnginePanel';
 import { UaiLatencyCryptoChart } from './UaiLatencyCryptoChart';
 
 type UaiFocusTab =
@@ -311,6 +315,14 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
     () => [...DEFAULT_WAL_EXPORT_COLUMNS]
   );
   const [exportFilteredRowsOnly, setExportFilteredRowsOnly] = useState(false);
+  const [anomalyThresholds, setAnomalyThresholds] = useState<WalAnomalyRuleThresholds>(() => ({
+    ...DEFAULT_WAL_ANOMALY_THRESHOLDS,
+    enabledRules: { ...DEFAULT_WAL_ANOMALY_THRESHOLDS.enabledRules },
+  }));
+  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<Set<string>>(() => new Set());
+  const [freshAlertIds, setFreshAlertIds] = useState<Set<string>>(() => new Set());
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const walFilterBarRef = useRef<HTMLDivElement | null>(null);
   const ingestedArenaKeysRef = useRef<Set<string>>(new Set());
 
   const triggerTracePulse = useCallback((traceKey: string) => {
@@ -475,9 +487,80 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
   );
 
   const telemetrySeries = useMemo(
-    () => buildUaiTelemetrySeries(storedRows, streamFrames),
-    [storedRows, streamFrames]
+    () =>
+      buildUaiTelemetrySeries(
+        storedRows,
+        streamFrames,
+        anomalyThresholds.maxExecutionLatencyMs
+      ),
+    [storedRows, streamFrames, anomalyThresholds.maxExecutionLatencyMs]
   );
+
+  const anomalyReport = useMemo(
+    () => evaluateWalAnomalyRules(storedRows, streamFrames, anomalyThresholds),
+    [storedRows, streamFrames, anomalyThresholds]
+  );
+
+  const flaggedOutcomeSet = useMemo(
+    () => new Set(anomalyReport.flaggedOutcomeIds),
+    [anomalyReport.flaggedOutcomeIds]
+  );
+
+  const flaggedTraceSet = useMemo(
+    () => new Set(anomalyReport.flaggedTraceKeys),
+    [anomalyReport.flaggedTraceKeys]
+  );
+
+  useEffect(() => {
+    const newlyDetected: string[] = [];
+    for (const alert of anomalyReport.alerts) {
+      if (!seenAlertIdsRef.current.has(alert.alertId)) {
+        seenAlertIdsRef.current.add(alert.alertId);
+        newlyDetected.push(alert.alertId);
+      }
+    }
+    // Only pulse newly arriving live alerts after initial seed evaluation
+    if (newlyDetected.length > 0 && (streamFrames.length > 0 || storeVersion > 0)) {
+      setFreshAlertIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyDetected) next.add(id);
+        return next;
+      });
+      const tid = window.setTimeout(() => {
+        setFreshAlertIds((prev) => {
+          const next = new Set(prev);
+          for (const id of newlyDetected) next.delete(id);
+          return next;
+        });
+      }, 2800);
+      pulseTimersRef.current.push(tid);
+    }
+  }, [anomalyReport.alerts, streamFrames.length, storeVersion]);
+
+  const handleToggleAcknowledgeAlert = useCallback((alertId: string) => {
+    setAcknowledgedAlertIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(alertId)) next.delete(alertId);
+      else next.add(alertId);
+      return next;
+    });
+  }, []);
+
+  const handleAcknowledgeAllAlerts = useCallback(() => {
+    setAcknowledgedAlertIds((prev) => {
+      const next = new Set(prev);
+      for (const alert of anomalyReport.alerts) {
+        next.add(alert.alertId);
+      }
+      return next;
+    });
+  }, [anomalyReport.alerts]);
+
+  const handleInspectAnomalyInWal = useCallback((query: string) => {
+    setWalSeverity('all');
+    setWalQuery(query);
+    walFilterBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
 
   const aggregation = useMemo(() => aggregateOutcomes(storedRows, 0.85), [storedRows]);
 
@@ -1041,6 +1124,7 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
 
               {/* Real-Time Text Query & Severity Filter Bar (filters both Stream & WAL Table) */}
               <div
+                ref={walFilterBarRef}
                 data-testid="uai-wal-filter-bar"
                 className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70"
               >
@@ -1150,6 +1234,7 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                   walFiltered.traces.map((frame) => {
                     const traceKey = `${frame.frameNo}-${frame.streamId}`;
                     const isPulsing = pulsingTraceKeys.has(traceKey);
+                    const isAnomalyFlagged = flaggedTraceSet.has(traceKey);
                     const pulseClass = isPulsing
                       ? frame.stageReached === 'WAL_COMMITTED'
                         ? 'uai-badge-pulse-emerald'
@@ -1173,7 +1258,9 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                         key={traceKey}
                         data-testid={`uai-stream-row-${frame.frameNo}`}
                         className={`uai-stream-enter px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs transition-colors duration-300 ${
-                          isPulsing
+                          isAnomalyFlagged
+                            ? 'bg-rose-50/45 dark:bg-rose-950/20'
+                            : isPulsing
                             ? 'bg-blue-50/45 dark:bg-blue-950/25'
                             : 'hover:bg-slate-100/60 dark:hover:bg-slate-900/60'
                         }`}
@@ -1203,7 +1290,13 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                           </span>
                         </div>
                         <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] shrink-0 text-slate-500 dark:text-slate-400">
-                          <span className="text-blue-700 dark:text-blue-400">
+                          <span
+                            className={
+                              frame.executionLatencyMs > anomalyThresholds.maxExecutionLatencyMs
+                                ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                : 'text-blue-700 dark:text-blue-400'
+                            }
+                          >
                             {frame.executionLatencyMs.toFixed(0)}ms
                           </span>
                           <span aria-hidden="true">·</span>
@@ -1212,6 +1305,16 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{frame.digestShort}…</span>
+                          {isAnomalyFlagged && (
+                            <span
+                              data-testid="uai-stream-anomaly-badge"
+                              className={`px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/70 text-[10px] font-semibold text-rose-700 dark:text-rose-300 whitespace-nowrap ${
+                                isPulsing ? 'uai-badge-pulse-rose' : ''
+                              }`}
+                            >
+                              ANOMALY
+                            </span>
+                          )}
                           <span
                             data-testid={isPulsing ? 'uai-trace-pulse-badge' : undefined}
                             className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${badgeTone} ${pulseClass}`}
@@ -1229,6 +1332,18 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
 
           {/* Streaming Execution Latency & Cryptographic Verification Speed Chart */}
           <UaiLatencyCryptoChart series={telemetrySeries} isStreaming={isStreaming} />
+
+          {/* Automated SQLite WAL Anomaly Detection Rule Engine */}
+          <UaiAnomalyRuleEnginePanel
+            report={anomalyReport}
+            thresholds={anomalyThresholds}
+            onChangeThresholds={setAnomalyThresholds}
+            acknowledgedAlertIds={acknowledgedAlertIds}
+            onToggleAcknowledge={handleToggleAcknowledgeAlert}
+            onAcknowledgeAll={handleAcknowledgeAllAlerts}
+            onInspectInWal={handleInspectAnomalyInWal}
+            freshAlertIds={freshAlertIds}
+          />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* POST /v1/telemetry/outcomes Simulator */}
@@ -1901,12 +2016,15 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                     walFiltered.outcomes.map((row) => {
                       const isFresh = row.outcome_id === latestCommittedId;
                       const isPulsingWal = pulsingWalIds.has(row.outcome_id);
+                      const isAnomalyFlagged = flaggedOutcomeSet.has(row.outcome_id);
                       return (
                         <tr
                           key={row.outcome_id}
                           className={`transition-colors duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
                             isFresh || isPulsingWal
                               ? 'uai-wal-commit bg-emerald-50/70 dark:bg-emerald-950/30'
+                              : isAnomalyFlagged
+                              ? 'bg-rose-50/40 dark:bg-rose-950/20'
                               : ''
                           }`}
                         >
@@ -1921,6 +2039,16 @@ export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes 
                                   }`}
                                 >
                                   NEW WAL · SHA-256
+                                </span>
+                              )}
+                              {isAnomalyFlagged && (
+                                <span
+                                  data-testid="uai-wal-anomaly-badge"
+                                  className={`px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/70 text-[10px] font-semibold text-rose-700 dark:text-rose-300 whitespace-nowrap ${
+                                    isPulsingWal ? 'uai-badge-pulse-rose' : ''
+                                  }`}
+                                >
+                                  ANOMALY
                                 </span>
                               )}
                             </div>

@@ -103,6 +103,7 @@ import {
 } from './archforge';
 import {
   DEFAULT_AUTHORITY_RULES,
+  DEFAULT_WAL_ANOMALY_THRESHOLDS,
   DEMO_EVR_BEARER_TOKEN,
   SEED_AGENT_EVENTS,
   SEED_INTERACTIONS,
@@ -110,6 +111,7 @@ import {
   SEED_TRACE_A,
   SEED_TRACE_B,
   UAI_LIVE_STREAM_EVENTS,
+  WAL_ANOMALY_THRESHOLD_PRESETS,
   UaiOutcomeStore,
   aggregateOutcomes,
   applyLiveStreamEvent,
@@ -123,6 +125,8 @@ import {
   evaluateAuthority,
   evaluateDualPopulationWilsonScenario,
   evaluateVerifiedOutcome,
+  evaluateWalAnomalyRules,
+  exportWalAnomalyReportJson,
   exportWalEvidenceLedgerArtifact,
   filterWalEvidenceLedger,
   hmacSha256Hex,
@@ -2771,6 +2775,65 @@ test('UAI Streaming Telemetry Series computes deterministic execution latency an
   const liveSeriesRepeat = buildUaiTelemetrySeries(store.all(), frames, 950);
   assert.equal(liveSeries.summary.telemetrySha256, liveSeriesRepeat.summary.telemetrySha256);
 });
+
+test('SQLite WAL Automated Anomaly Detection Rule Engine flags crypto failures, latency spikes, custom thresholds & exports signed JSON', () => {
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  // Replay 7 live stream events (includes verified=false, HTTP 422 allowlist reject, 940ms & 1120ms spikes, HTTP 409 WAL conflict)
+  const frames = UAI_LIVE_STREAM_EVENTS.slice(0, 7).map((bp, i) =>
+    applyLiveStreamEvent(store, bp, i + 1)
+  );
+
+  // 1. Balanced Production thresholds (900ms cap, 2.2x spike, 780 verif/s floor)
+  const report = evaluateWalAnomalyRules(store.all(), frames, DEFAULT_WAL_ANOMALY_THRESHOLDS);
+  assert.ok(report.counts.cryptoFailures >= 4, `Expected >=4 crypto failure alerts, got ${report.counts.cryptoFailures}`);
+  assert.ok(report.counts.latencySpikes >= 2, `Expected >=2 latency spike alerts (940ms & 1120ms), got ${report.counts.latencySpikes}`);
+  assert.ok(report.counts.failureBursts >= 1);
+  assert.ok(report.flaggedOutcomeIds.length >= 2);
+  assert.ok(report.flaggedTraceKeys.includes('4-str-04')); // 422 allowlist rejection
+  assert.ok(report.flaggedTraceKeys.includes('7-str-07')); // 409 WAL payload collision
+  assert.ok(report.flaggedTraceKeys.includes('5-str-05')); // 1120ms high-latency spike
+  assert.match(report.reportSha256, /^[a-f0-9]{64}$/);
+
+  // 2. Strict Zero-Trust preset (500ms cap + flag unverified nulls) raises more alerts than Balanced
+  const strictPreset = WAL_ANOMALY_THRESHOLD_PRESETS.find((p) => p.id === 'strict_zero_trust')!;
+  const strictReport = evaluateWalAnomalyRules(store.all(), frames, strictPreset.thresholds);
+  assert.ok(strictReport.counts.total > report.counts.total);
+  assert.ok(
+    strictReport.alerts.some((a) => a.measuredValue === 'verified=null'),
+    'Strict Zero-Trust must flag verified=null WAL commits'
+  );
+
+  // 3. Tampered canonical outcome_id triggers CRITICAL cryptographic digest alert
+  const tamperedRows = store.all().map((r, i) =>
+    i === 0 ? { ...r, outcome_id: 'deadbeef'.repeat(4) } : r
+  );
+  const tamperedReport = evaluateWalAnomalyRules(tamperedRows, [], DEFAULT_WAL_ANOMALY_THRESHOLDS);
+  assert.ok(
+    tamperedReport.alerts.some(
+      (a) => a.severity === 'CRITICAL' && a.measuredValue === 'ID_MISMATCH'
+    )
+  );
+
+  // 4. Disabling HIGH_LATENCY_SPIKE rule suppresses all latency spike alerts cleanly
+  const noLatencyReport = evaluateWalAnomalyRules(store.all(), frames, {
+    ...DEFAULT_WAL_ANOMALY_THRESHOLDS,
+    enabledRules: {
+      ...DEFAULT_WAL_ANOMALY_THRESHOLDS.enabledRules,
+      HIGH_LATENCY_SPIKE: false,
+    },
+  });
+  assert.equal(noLatencyReport.counts.latencySpikes, 0);
+
+  // 5. Signed JSON alert artifact export preserves alert count and valid SHA-256 digest
+  const exported = exportWalAnomalyReportJson(report, DEFAULT_WAL_ANOMALY_THRESHOLDS, '2026-12-18T12:15:00.000Z');
+  assert.equal(exported.alertCount, report.alerts.length);
+  assert.match(exported.artifactSha256, /^[a-f0-9]{64}$/);
+  const parsed = JSON.parse(exported.content);
+  assert.equal(parsed.schema_version, 'UAI-1-WAL-ANOMALY-REPORT-v1');
+  assert.equal(parsed.alerts.length, report.alerts.length);
+  assert.equal(parsed.artifact_sha256, exported.artifactSha256);
+});
+
 
 
 
