@@ -14,11 +14,15 @@ import {
 } from './architecture';
 import { INITIAL_SUBJECTS } from './contracts';
 import {
+  DEFAULT_SIA_PARETO_CONSTRAINTS,
+  SIA_BATCH_HARDWARE_PROFILES,
+  SIA_PARETO_CONSTRAINT_PRESETS,
   UGIR_PROPERTIES,
   UPLOADED_LINEAGE_SCRIPTS,
   USM_SUBSYSTEMS,
   evaluateSeveTransformation,
   evaluateUaesAuthorization,
+  runSiaBatchParetoSimulation,
   runUcreReasoningCycle,
   sampleHardwareTelemetryTick,
   scheduleUriWorkload,
@@ -110,6 +114,7 @@ import {
   aggregateOutcomes,
   applyLiveStreamEvent,
   buildSignedCryptoJoinAuditReportJsonl,
+  buildUaiTelemetrySeries,
   compareEuclideanConventions,
   createAdversarialOutcomesJsonl,
   deriveOutcomeId,
@@ -119,6 +124,7 @@ import {
   evaluateDualPopulationWilsonScenario,
   evaluateVerifiedOutcome,
   exportWalEvidenceLedgerArtifact,
+  filterWalEvidenceLedger,
   hmacSha256Hex,
   ingestToolCompleted,
   reconcileOutcomesJsonl,
@@ -127,9 +133,35 @@ import {
   runRetryWilsonTestSuite,
   runUai1ConformanceSuite,
   splitMix64Sequence,
+  WAL_EXPORT_COLUMN_CATALOG,
+  WAL_EXPORT_COLUMN_PRESETS,
   verifySignedAuditReportJsonl,
   wilsonInterval,
 } from './uai';
+import {
+  EVAL_ARENA_PRESETS,
+  SAMPLE_OFFLINE_BENCHMARK_JSONL,
+  SEED_EXPERIMENT_PROFILES,
+  buildUaiOutcomeFromArenaRun,
+  compareExperiments,
+  parseOfflineBenchmarkJsonl,
+  scoreEvalArenaResponse,
+} from './evalArena';
+import {
+  SAMPLE_HF_TRAINER_STATE_JSON,
+  SAMPLE_MLX_LORA_JSONL,
+  auditTrainingRunHealth,
+  parseTrainingLogText,
+} from './trainingTelemetry';
+import { generateRigDeploymentBundle } from './rigBundle';
+import {
+  OBJECTIVE_WEIGHT_PRESETS,
+  buildDeviceHardwareProfile,
+  buildTeachingProposal,
+  computeKvCacheGb,
+  computeRecurrentStateGb,
+  runMaximumSmartOptimizer,
+} from './evrOmegaFoundry';
 import {
   DEFAULT_QAT_PROFILES,
   EVR_ADAPTIVE_CACHES,
@@ -2382,6 +2414,366 @@ test('Hardware telemetry log parser, HTTP bridge validator, collector scripts & 
   const tamperedRes = validateWorkspaceSnapshotText(tampered);
   assert.equal(tamperedRes.ok, false);
 });
+
+test('SQLite WAL Evidence Ledger real-time search & severity filter matches cryptographic hashes and stream frames', () => {
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const frames = UAI_LIVE_STREAM_EVENTS.slice(0, 6).map((bp, i) =>
+    applyLiveStreamEvent(store, bp, i + 1)
+  );
+  const rows = store.all();
+
+  // Search by cryptographic payload_hash prefix
+  const targetRow = rows[0];
+  const hashRes = filterWalEvidenceLedger(rows, frames, targetRow.payload_hash.slice(0, 10), 'all');
+  assert.ok(hashRes.outcomes.some((o) => o.outcome_id === targetRow.outcome_id));
+
+  // Severity filters
+  const passOnly = filterWalEvidenceLedger(rows, frames, '', 'verified_pass');
+  assert.ok(passOnly.outcomes.length > 0 && passOnly.outcomes.every((o) => o.verified === true));
+
+  const failOnly = filterWalEvidenceLedger(rows, frames, '', 'failed_rejected');
+  assert.ok(failOnly.outcomes.every((o) => o.verified === false));
+
+  const nullOnly = filterWalEvidenceLedger(rows, frames, '', 'unverified_null');
+  assert.ok(nullOnly.outcomes.every((o) => o.verified === null));
+
+  const conflictOnly = filterWalEvidenceLedger(rows, frames, '', 'conflict_error');
+  assert.ok(conflictOnly.traces.every((t) => t.httpStatus >= 400));
+});
+
+test('Eval Arena, Offline JSONL Scorer, Experiment Comparator & Training Telemetry 20G Cap Audit', () => {
+  const preset = EVAL_ARENA_PRESETS[0];
+  const run = scoreEvalArenaResponse({
+    endpointKind: 'deterministic_ref',
+    endpointLabel: 'Ref Verifier',
+    modelId: 'gemma3-12b-en-code',
+    tier: 'local_rtx5070_12b',
+    mode: preset.mode,
+    language: preset.language,
+    taskTag: preset.taskTag,
+    prompt: preset.prompt,
+    response: preset.referenceResponse,
+    latencyMs: 180,
+  });
+  assert.equal(run.verifiedPass, true);
+  assert.equal(run.englishOnlyPassed, true);
+
+  const uaiSubmission = buildUaiOutcomeFromArenaRun(run);
+  assert.equal(uaiSubmission.verified, true);
+  assert.equal(uaiSubmission.trace_id, run.traceId);
+
+  // Offline JSONL catches multilingual leak in row 3
+  const offline = parseOfflineBenchmarkJsonl(SAMPLE_OFFLINE_BENCHMARK_JSONL, 'bench.jsonl');
+  assert.equal(offline.runs.length, 3);
+  assert.equal(offline.runs[0].verifiedPass, true);
+  assert.equal(offline.runs[2].englishOnlyPassed, false);
+  assert.equal(offline.runs[2].verifiedPass, false);
+
+  // Comparator prefers 20G-capped specialist over 26.8G baseline
+  const cmp = compareExperiments(SEED_EXPERIMENT_PROFILES[0], SEED_EXPERIMENT_PROFILES[1]);
+  assert.equal(cmp.paretoWinner, 'B');
+  assert.ok(cmp.ramDeltaGb < 0);
+
+  // Training Telemetry parses HF trainer_state.json, MLX JSONL, and CSV
+  const hf = parseTrainingLogText(SAMPLE_HF_TRAINER_STATE_JSON, 'trainer_state.json');
+  assert.equal(hf.formatDetected, 'hf_trainer_state');
+  assert.equal(hf.points.length, 10);
+  const hfAudit = auditTrainingRunHealth(hf.points, 19.2);
+  assert.equal(hfAudit.ramStatus, 'PEAK_SAFE');
+  assert.ok(hfAudit.lossDelta < 0);
+
+  const mlx = parseTrainingLogText(SAMPLE_MLX_LORA_JSONL, 'mlx.jsonl');
+  assert.equal(mlx.formatDetected, 'jsonl');
+  assert.equal(mlx.points.length, 5);
+
+  const csv = parseTrainingLogText('step,loss,learning_rate,peak_ram_gb\n10,2.1,0.0002,19.6\n20,1.7,0.00015,20.2', 'run.csv');
+  assert.equal(csv.formatDetected, 'csv');
+  assert.equal(auditTrainingRunHealth(csv.points, 19.2).ramStatus, 'OOM_RISK');
+});
+
+test('One-Click Rig Deployment Bundle packages 8 valid zip files for RTX 5070, M5 MLX & HP Slim CPU', () => {
+  for (const rigTarget of ['rtx5070_cuda', 'apple_m5_mlx', 'hp_slim_cpu'] as const) {
+    const bundle = generateRigDeploymentBundle({
+      rigTarget,
+      mode: 'mode_c_hybrid',
+      selectedLanguages: ['Python', 'Rust'],
+      prunerCfg: {
+        baseModelId: 'gemma3-12b',
+        mode: 'mode_c_hybrid',
+        stripCjk: true,
+        stripCyrillic: true,
+        stripArabicHebrew: true,
+        stripIndicDevanagari: true,
+        stripOtherMultilingual: true,
+        alignMultiple64: true,
+        weightPrecisionBytes: 2,
+        targetHardwareId: 'capped_20g_pool',
+        strictEnglishCodeOnly: true,
+        monolingualVocabCap: 49152,
+        tokenizerAlgorithm: 'bpe',
+      },
+      trainingCfg: {
+        hardwareId: 'capped_20g_pool',
+        method: 'qlora',
+        learningRate: 0.0002,
+        batchSize: 1,
+        gradAccumSteps: 16,
+        seqLength: 8192,
+        epochs: 3,
+        loraRank: 32,
+        loraAlpha: 64,
+        gradCheckpoint: true,
+        hybridCodeRatioPct: 70,
+        hardRamCapEnabled: true,
+        hardRamCapGb: 20,
+        optimizerMode: 'paged_adamw_8bit',
+        offloadStrategy: 'cpu_paged_offload',
+        chunkedCrossEntropy: true,
+        activationOffload: false,
+      },
+    });
+    assert.equal(bundle.files.length, 8);
+    assert.match(bundle.manifestSha256, /^[a-f0-9]{64}$/);
+    // ZIP local file header magic bytes PK\x03\x04
+    assert.equal(bundle.zipBytes[0], 0x50);
+    assert.equal(bundle.zipBytes[1], 0x4b);
+  }
+});
+
+test('EVR Omega Maximum Smart Foundry: honest unknown GPU, exact KV+GRU equations, pre-load rejection & modular teaching split', () => {
+  // 1. Live host with null GPU keeps unknown provenance explicitly UNKNOWN
+  const liveHw = buildDeviceHardwareProfile('live_host', {
+    hostnameHash: 'abc1234567890def',
+    platform: 'linux',
+    release: '6.8.0',
+    arch: 'x64',
+    cpuModel: 'Test x86_64 CPU',
+    logicalCores: 8,
+    physicalCores: null,
+    totalRamGb: 16.0,
+    freeRamGb: 10.0,
+    uptimeSec: 1200,
+    gpuDetected: null,
+    vramTotalGb: null,
+    timestamp: '2026-12-18T10:00:00Z',
+  });
+  assert.equal(liveHw.provenance.gpu, 'UNKNOWN');
+  assert.equal(liveHw.gpu.totalVramGb, null);
+  assert.ok(liveHw.memory.safelyAllocatableGb < liveHw.memory.physicalRamGb!);
+
+  // 2. Exact KV-cache equation & sliding-window / GRU reduction
+  const fullKv = computeKvCacheGb({
+    layers: 44,
+    batchSize: 1,
+    contextLength: 16384,
+    kvHeads: 8,
+    headDim: 128,
+    kvPrecisionBytes: 2,
+  });
+  const swaKv = computeKvCacheGb({
+    layers: 44,
+    batchSize: 1,
+    contextLength: 16384,
+    kvHeads: 8,
+    headDim: 128,
+    kvPrecisionBytes: 1,
+    slidingWindowTokens: 4096,
+  });
+  const gruGb = computeRecurrentStateGb({ layers: 44, batchSize: 1, gruStateDim: 1024 });
+  assert.ok(fullKv > swaKv * 6, `Expected >6x KV cache savings, got full=${fullKv}, swa=${swaKv}`);
+  assert.ok(gruGb > 0 && gruGb < 0.05);
+
+  // 3. Different hardware yields independently optimized configurations and rejects infeasible >VRAM models pre-load
+  const rtxReport = runMaximumSmartOptimizer(
+    buildDeviceHardwareProfile('arch_rtx5070'),
+    OBJECTIVE_WEIGHT_PRESETS.balanced_smart
+  );
+  const m5Report = runMaximumSmartOptimizer(
+    buildDeviceHardwareProfile('apple_m5_air'),
+    OBJECTIVE_WEIGHT_PRESETS.balanced_smart
+  );
+  const hpReport = runMaximumSmartOptimizer(
+    buildDeviceHardwareProfile('hp_slim_cpu'),
+    OBJECTIVE_WEIGHT_PRESETS.balanced_smart
+  );
+
+  assert.ok(rtxReport.recommended !== null);
+  assert.ok(m5Report.recommended !== null);
+  assert.ok(hpReport.recommended !== null);
+  assert.ok(rtxReport.rejectedCount >= 2, 'Expected 20B/27B/BF16 models to be rejected pre-load on 10.6 GB RTX 5070');
+  assert.ok(m5Report.recommended!.memoryBreakdown.totalRequiredGb <= 19.2);
+  assert.notEqual(rtxReport.recommended!.spec.backend, m5Report.recommended!.spec.backend);
+  assert.notEqual(m5Report.recommended!.spec.backend, hpReport.recommended!.spec.backend);
+
+  // 4. Modular Teaching Proposal enforces strict train/eval separation & detects contradictions
+  const proposal = buildTeachingProposal({
+    title: 'Hardware Honesty & Verification',
+    targetModule: 'verification',
+    sourceType: 'lesson',
+    contentText:
+      'Always report unknown GPU specs as null. Never fabricate VRAM from device names. Separate training examples from held-out evaluation tasks. Verify all numeric bounds before writing to SQLite WAL.',
+    desiredBehavior: 'Return null for unknown GPU telemetry and verify finite bounds.',
+    evaluationQuestion: 'How should unknown GPU telemetry be represented?',
+  });
+  assert.ok(proposal.trainExamples.length >= 1);
+  assert.ok(proposal.evalExamples.length >= 1);
+  assert.equal(proposal.englishGatePassed, true);
+  assert.ok(proposal.jsonlArtifact.includes('"split":"eval"'));
+});
+
+test('SQLite WAL Evidence Ledger supports custom JSON and CSV column selection and ordering', () => {
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const frames: ReturnType<typeof applyLiveStreamEvent>[] = [];
+  for (let i = 0; i < 3; i++) {
+    frames.push(applyLiveStreamEvent(store, UAI_LIVE_STREAM_EVENTS[i], i + 1));
+  }
+
+  // Custom ordered 4-column CSV & JSON export
+  const customCols = ['trace_id', 'payload_hash', 'verified', 'config_sha256'] as const;
+  const csvCustom = exportWalEvidenceLedgerArtifact(
+    store.all(),
+    frames,
+    'csv',
+    '2026-12-18T11:20:00.000Z',
+    { selectedColumns: [...customCols] }
+  );
+  const csvLines = csvCustom.content.trim().split('\n');
+  assert.equal(csvLines[0], 'trace_id,payload_hash,verified,config_sha256');
+  assert.equal(csvCustom.selectedColumns.length, 4);
+  assert.equal(csvLines.length, 1 + store.all().length + frames.length);
+
+  const jsonCustom = exportWalEvidenceLedgerArtifact(
+    store.all(),
+    frames,
+    'json',
+    '2026-12-18T11:20:00.000Z',
+    { selectedColumns: [...customCols] }
+  );
+  const parsed = JSON.parse(jsonCustom.content);
+  assert.deepEqual(parsed.selected_columns, [...customCols]);
+  assert.deepEqual(Object.keys(parsed.verification_outcomes[0]), [
+    'trace_id',
+    'payload_hash',
+    'verified',
+    'config_sha256',
+  ]);
+  assert.deepEqual(Object.keys(parsed.execution_traces[0]), [
+    'trace_id',
+    'digest_short',
+    'committed_outcome_id',
+    'frame_no',
+  ]);
+
+  // Preset integrity & SHA-256 sensitivity to column order
+  const reorderedCsv = exportWalEvidenceLedgerArtifact(
+    store.all(),
+    frames,
+    'csv',
+    '2026-12-18T11:20:00.000Z',
+    { selectedColumns: ['config_sha256', 'verified', 'payload_hash', 'trace_id'] }
+  );
+  assert.notEqual(csvCustom.artifactSha256, reorderedCsv.artifactSha256);
+  assert.equal(WAL_EXPORT_COLUMN_CATALOG.length, 14);
+  assert.equal(WAL_EXPORT_COLUMN_PRESETS.length, 3);
+});
+
+test('SIA Workbench Batch Simulation evaluates multiple hardware targets simultaneously against 7-objective Pareto constraints', () => {
+  const allIds = SIA_BATCH_HARDWARE_PROFILES.map((p) => p.id);
+
+  // 1. Balanced local-first constraints across all 6 hardware targets
+  const balanced = runSiaBatchParetoSimulation({
+    targetProfileIds: allIds,
+    workload: 'decode_int4_awq',
+    modelFootprintGb: 7.4,
+    soakTicks: 12,
+    constraints: DEFAULT_SIA_PARETO_CONSTRAINTS,
+    seed: 42,
+  });
+
+  assert.equal(balanced.targetsEvaluated, 6);
+  assert.equal(balanced.feasibleCount + balanced.violatedCount, 6);
+  assert.ok(balanced.paretoOptimalCount >= 1);
+  assert.ok(balanced.recommendedProfileId !== null);
+  assert.match(balanced.simulationSha256, /^[a-f0-9]{64}$/);
+
+  // HP Slim CPU fails latency/throughput bounds, GCP L40S fails cost & WAN latency bounds
+  const hpRow = balanced.results.find((r) => r.profileId === 'hp_slim')!;
+  const gcpRow = balanced.results.find((r) => r.profileId === 'gcp_burst_l40s')!;
+  assert.equal(hpRow.paretoStatus, 'CONSTRAINT_VIOLATED');
+  assert.ok(hpRow.violations.some((v) => v.includes('Latency') || v.includes('Throughput')));
+  assert.equal(gcpRow.paretoStatus, 'CONSTRAINT_VIOLATED');
+  assert.ok(gcpRow.violations.some((v) => v.includes('Cost')));
+
+  // 2. Ultra-Low Energy preset selects Apple Silicon profiles over high-wattage discrete GPUs
+  const energyPreset = SIA_PARETO_CONSTRAINT_PRESETS.find((p) => p.id === 'ultra_low_energy')!;
+  const lowEnergy = runSiaBatchParetoSimulation({
+    targetProfileIds: allIds,
+    workload: 'decode_int4_awq',
+    modelFootprintGb: 7.4,
+    soakTicks: 8,
+    constraints: energyPreset.constraints,
+    seed: 42,
+  });
+  assert.ok(
+    lowEnergy.recommendedProfileId === 'm5_unified' || lowEnergy.recommendedProfileId === 'm4_max_64g',
+    `Expected Apple Silicon winner under <=700 J/1k, got ${lowEnergy.recommendedProfileId}`
+  );
+  const rtx5090LowE = lowEnergy.results.find((r) => r.profileId === 'rtx5090_workstation')!;
+  assert.equal(rtx5090LowE.paretoStatus, 'CONSTRAINT_VIOLATED');
+  assert.ok(rtx5090LowE.violations.some((v) => v.includes('Energy')));
+
+  // 3. Large 18 GB model triggers pre-load OOM on 12 GB RTX 5070 while 32 GB+ targets remain feasible
+  const cloudPreset = SIA_PARETO_CONSTRAINT_PRESETS.find((p) => p.id === 'cloud_burst_ok')!;
+  const largeModel = runSiaBatchParetoSimulation({
+    targetProfileIds: allIds,
+    workload: 'decode_int4_awq',
+    modelFootprintGb: 18.0,
+    soakTicks: 10,
+    constraints: cloudPreset.constraints,
+    seed: 42,
+  });
+  const rtx5070Large = largeModel.results.find((r) => r.profileId === 'rtx5070')!;
+  assert.equal(rtx5070Large.paretoStatus, 'CONSTRAINT_VIOLATED');
+  assert.ok(rtx5070Large.violations.some((v) => v.includes('OOM')));
+});
+
+test('UAI Streaming Telemetry Series computes deterministic execution latency and SHA-256 verification speed over time', () => {
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+
+  // Baseline seeded series prior to streaming
+  const baseline = buildUaiTelemetrySeries(store.all(), [], 950);
+  assert.equal(baseline.points.length, SEED_OUTCOMES.length);
+  assert.equal(baseline.summary.liveFrameCount, 0);
+  assert.ok(baseline.summary.avgExecutionLatencyMs > 0);
+  assert.ok(baseline.summary.avgCryptoVerifySpeedOps > 400);
+  assert.match(baseline.summary.telemetrySha256, /^[a-f0-9]{64}$/);
+
+  // Stream 5 live events (includes tool.completed 940ms & 1120ms, 422 allowlist rejection, WAL commit)
+  const frames = UAI_LIVE_STREAM_EVENTS.slice(0, 5).map((bp, i) =>
+    applyLiveStreamEvent(store, bp, i + 1)
+  );
+  for (const frame of frames) {
+    assert.ok(frame.executionLatencyMs > 0);
+    assert.ok(frame.cryptoVerifyMs > 0);
+    assert.ok(frame.cryptoVerifySpeedOps > 0);
+  }
+  assert.equal(frames[1].executionLatencyMs, 940);
+  assert.equal(frames[4].executionLatencyMs, 1120);
+
+  const liveSeries = buildUaiTelemetrySeries(store.all(), frames, 950);
+  assert.equal(liveSeries.summary.liveFrameCount, 5);
+  assert.equal(liveSeries.points.length, SEED_OUTCOMES.length + 5);
+  assert.equal(liveSeries.summary.slaBreachCount, 1); // Frame 5 (1120ms) > 950ms SLA
+  assert.ok(liveSeries.summary.p95ExecutionLatencyMs >= 940);
+  assert.notEqual(liveSeries.summary.telemetrySha256, baseline.summary.telemetrySha256);
+
+  // Re-running with identical inputs produces bit-exact deterministic SHA-256 digest
+  const liveSeriesRepeat = buildUaiTelemetrySeries(store.all(), frames, 950);
+  assert.equal(liveSeries.summary.telemetrySha256, liveSeriesRepeat.summary.telemetrySha256);
+});
+
+
+
 
 
 

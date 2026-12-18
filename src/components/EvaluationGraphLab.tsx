@@ -9,6 +9,8 @@ import type {
   ComputeBackend,
   EngineeringSubject,
 } from '../engine/contracts';
+import type { OutcomeSubmission } from '../engine/uai';
+import { EvalArenaComparatorPanel } from './EvalArenaComparatorPanel';
 
 interface EvaluationGraphLabProps {
   subjects: EngineeringSubject[];
@@ -19,6 +21,8 @@ interface EvaluationGraphLabProps {
     description: string;
   }) => number;
   onRevalidateStale: () => void;
+  onPushOutcomeToUai?: (outcome: OutcomeSubmission) => void;
+  onNavigateToUai?: () => void;
 }
 
 export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
@@ -26,7 +30,10 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
   evidence,
   onSimulateEnvChange,
   onRevalidateStale,
+  onPushOutcomeToUai,
+  onNavigateToUai,
 }) => {
+  const [evalSubTab, setEvalSubTab] = useState<'arena' | 'compat_graph'>('arena');
   const [subjectSha, setSubjectSha] = useState(
     subjects[0]?.artifacts[0]?.sha256 ?? evidence[0]?.subjectArtifactSha256 ?? ''
   );
@@ -75,20 +82,60 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
-        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-          08. Evaluation &amp; Capability Graph · COMP-001 Environment-Bound Compatibility Resolution
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-          Capability Compatibility Graph &amp; Verification Gate
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
-          Compatibility is strictly bound to artifact SHA-256, backend, dtype, kernel, and tested
-          workload envelope. CUDA evidence never authorizes MLX, 4K context never authorizes 32K, and
-          runtime upgrades invalidate lifecycle status without mutating historical test outcomes.
-        </p>
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            08. Evaluation &amp; Capability Graph · Live Model Eval Arena, Pareto Comparator &amp; COMP-001 Resolution
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            Live Eval Arena, Comparator &amp; Capability Graph
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            Run deterministic, local OpenAI-compatible, Server Gemini, or offline JSONL evaluations feeding directly into the UAI-1 WAL ledger, or audit environment-bound COMP-001 compatibility edges.
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Evaluation Lab view"
+          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 text-xs shrink-0"
+        >
+          <button
+            type="button"
+            data-testid="eval-tab-arena"
+            onClick={() => setEvalSubTab('arena')}
+            className={`px-3 py-1.5 rounded font-medium whitespace-nowrap ${
+              evalSubTab === 'arena'
+                ? 'bg-blue-700 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            Eval Arena &amp; Comparator
+          </button>
+          <button
+            type="button"
+            data-testid="eval-tab-compat"
+            onClick={() => setEvalSubTab('compat_graph')}
+            className={`px-3 py-1.5 rounded font-medium whitespace-nowrap ${
+              evalSubTab === 'compat_graph'
+                ? 'bg-blue-700 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            COMP-001 Capability Graph
+          </button>
+        </div>
       </div>
 
+      {evalSubTab === 'arena' && (
+        <EvalArenaComparatorPanel
+          onPushOutcomeToUai={onPushOutcomeToUai}
+          onNavigateToUai={onNavigateToUai}
+        />
+      )}
+
+      {evalSubTab === 'compat_graph' && (
+      <>
       {/* 6-step Interactive Resolver + Invalidation Simulator */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
@@ -386,6 +433,8 @@ export const EvaluationGraphLab: React.FC<EvaluationGraphLabProps> = ({
           </table>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

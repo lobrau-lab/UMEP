@@ -31,8 +31,9 @@ import {
 } from '../engine/mlxTools';
 import type { AneHandoffPayload } from '../engine/ane';
 import { AneQatPalettizationPipeline } from './AneQatPalettizationPipeline';
+import { TrainingTelemetryPanel } from './TrainingTelemetryPanel';
 
-type TrainingWorkbenchView = 'all' | 'ane_qat' | 'dpo_orpo' | 'leases';
+type TrainingWorkbenchView = 'all' | 'telemetry' | 'ane_qat' | 'dpo_orpo' | 'leases';
 
 interface TrainingLabProps {
   subjects: EngineeringSubject[];
@@ -229,6 +230,7 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
           {(
             [
               { id: 'all', label: 'All Views' },
+              { id: 'telemetry', label: 'Loss & 20G RAM' },
               { id: 'ane_qat', label: 'ANE QAT & LUT' },
               { id: 'dpo_orpo', label: 'DPO / ORPO' },
               { id: 'leases', label: 'Fenced Leases' },
@@ -249,6 +251,9 @@ export const TrainingLab: React.FC<TrainingLabProps> = ({
           ))}
         </div>
       </div>
+
+      {/* Real Training Loss, LR & 20 GB RAM Pressure Telemetry Charts */}
+      {(activeView === 'all' || activeView === 'telemetry') && <TrainingTelemetryPanel />}
 
       {/* Stage 1: ANE-Targeted QAT & 2/4/6/8-bit Weight LUT Palettization Pipeline (Promoted Above the Fold) */}
       {(activeView === 'all' || activeView === 'ane_qat') && (

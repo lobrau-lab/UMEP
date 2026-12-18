@@ -31,6 +31,7 @@ import {
   Pin,
   Download,
   Upload,
+  Radar,
 } from 'lucide-react';
 import {
   DOMAIN_MAPPINGS,
@@ -73,9 +74,12 @@ import { DecisionTreeFactoryLab } from './components/DecisionTreeFactoryLab';
 import { UaiContractsLab } from './components/UaiContractsLab';
 import { SpecializationWorkbench } from './components/SpecializationWorkbench';
 import { SiaWorkbench } from './components/SiaWorkbench';
+import { EvrOmegaFoundryLab } from './components/EvrOmegaFoundryLab';
+import { RigBundleModal } from './components/RigBundleModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { WorkflowPipelineBar } from './components/WorkflowPipelineBar';
 import { sha256HexSync } from './engine/sia';
+import type { OutcomeSubmission } from './engine/uai';
 import {
   buildWorkspaceSnapshot,
   validateWorkspaceSnapshotText,
@@ -196,7 +200,7 @@ function createInitialWorkspace(): PersistedWorkspace {
     pipelineNodes: INITIAL_PIPELINE_NODES,
     p0Checks: DEFAULT_P0_CHECKS,
     specialization: createInitialSpecializationState(),
-    pinnedDomains: ['sia', 'specialization', 'training', 'uai1'],
+    pinnedDomains: ['evr_omega', 'sia', 'specialization', 'training', 'uai1'],
     pipelineBarCollapsed: false,
   };
 }
@@ -293,6 +297,7 @@ const DOMAIN_ICONS: Record<string, React.ComponentType<{ className?: string }>> 
   uai1: Scale,
   specialization: Sliders,
   sia: Workflow,
+  evr_omega: Radar,
 };
 
 const NAV_GROUPS: Array<{ id: 'control' | 'core' | 'evolution' | 'runtime'; label: string }> = [
@@ -334,6 +339,8 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [aneHandoff, setAneHandoff] = useState<AneHandoffPayload | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [rigBundleOpen, setRigBundleOpen] = useState(false);
+  const [arenaOutcomes, setArenaOutcomes] = useState<OutcomeSubmission[]>([]);
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [lastHandoffNote, setLastHandoffNote] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<{
@@ -1139,6 +1146,7 @@ export default function App() {
           }
           onNavigateDomain={navigateDomain}
           onPromoteSpecialization={handlePromoteSpecializationToPipeline}
+          onOpenRigBundle={() => setRigBundleOpen(true)}
           specLabel={SPECIALIZATION_PROFILES[state.specialization.mode].shortLabel}
           ramFitsCap={specTrainAudit.fitsAfterPrune}
           ramUsageText={`${specTrainAudit.prunedPeakGb}/${specTrainAudit.effectiveCapGb}G`}
@@ -1219,6 +1227,8 @@ export default function App() {
               evidence={state.evidence}
               onSimulateEnvChange={handleSimulateEnvChange}
               onRevalidateStale={handleRevalidateStale}
+              onPushOutcomeToUai={(outcome) => setArenaOutcomes((prev) => [...prev, outcome])}
+              onNavigateToUai={() => navigateDomain('uai1')}
             />
           )}
           {state.activeDomain === 'multimodal' && <MultimodalInferenceLab />}
@@ -1244,7 +1254,7 @@ export default function App() {
             />
           )}
           {state.activeDomain === 'dtevolve' && <DecisionTreeFactoryLab />}
-          {state.activeDomain === 'uai1' && <UaiContractsLab />}
+          {state.activeDomain === 'uai1' && <UaiContractsLab arenaOutcomes={arenaOutcomes} />}
           {state.activeDomain === 'specialization' && (
             <SpecializationWorkbench
               mode={state.specialization.mode}
@@ -1312,6 +1322,13 @@ export default function App() {
             />
           )}
           {state.activeDomain === 'sia' && <SiaWorkbench />}
+          {state.activeDomain === 'evr_omega' && (
+            <EvrOmegaFoundryLab
+              onAddDataset={handleAddDataset}
+              onNavigateDomain={navigateDomain}
+              onOpenRigBundle={() => setRigBundleOpen(true)}
+            />
+          )}
         </main>
       </div>
 
@@ -1325,11 +1342,21 @@ export default function App() {
         jobs={state.jobs}
         onNavigateDomain={navigateDomain}
         onPromoteSpecialization={handlePromoteSpecializationToPipeline}
+        onOpenRigBundle={() => setRigBundleOpen(true)}
         onExportBackup={handleExportWorkspaceBackup}
         onTriggerImportBackup={() => backupFileInputRef.current?.click()}
         onToggleTheme={() =>
           setState((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))
         }
+      />
+
+      <RigBundleModal
+        open={rigBundleOpen}
+        onClose={() => setRigBundleOpen(false)}
+        mode={state.specialization.mode}
+        selectedLanguages={state.specialization.selectedLanguages}
+        prunerCfg={state.specialization.prunerCfg}
+        trainingCfg={state.specialization.trainingCfg}
       />
     </div>
   );

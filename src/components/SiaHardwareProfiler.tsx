@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  Bell,
+  BellOff,
   Check,
   Copy,
   Cpu,
@@ -8,6 +11,7 @@ import {
   FileUp,
   Flame,
   Gauge,
+  Layers,
   Pause,
   Play,
   Radio,
@@ -15,6 +19,8 @@ import {
   StepForward,
   Terminal,
   Trash2,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   HARDWARE_PROFILER_SPECS,
@@ -129,7 +135,11 @@ const Sparkline: React.FC<{
   );
 };
 
-export const SiaHardwareProfiler: React.FC = () => {
+export interface SiaHardwareProfilerProps {
+  onOpenBatchPareto?: () => void;
+}
+
+export const SiaHardwareProfiler: React.FC<SiaHardwareProfilerProps> = ({ onOpenBatchPareto }) => {
   const [sourceMode, setSourceMode] = useState<ProfilerSourceMode>('simulated');
   const [nodeId, setNodeId] = useState<HardwareProfilerNodeId>('rtx5070');
   const [workload, setWorkload] = useState<HardwareExecutionWorkload>('decode_int4_awq');
@@ -163,7 +173,27 @@ export const SiaHardwareProfiler: React.FC = () => {
   const [collectorTarget, setCollectorTarget] = useState<CollectorTargetId>('rtx5070_nvidia_smi');
   const [copiedScript, setCopiedScript] = useState(false);
 
+  // Customizable Thermal & VRAM Alert Thresholds + Audio/Visual/Desktop Alert state
+  const [thermalThresholds, setThermalThresholds] = useState<Record<HardwareProfilerNodeId, number>>({
+    rtx5070: HARDWARE_PROFILER_SPECS.rtx5070.thermalThrottleTempC,
+    m5_unified: HARDWARE_PROFILER_SPECS.m5_unified.thermalThrottleTempC,
+    hp_slim: HARDWARE_PROFILER_SPECS.hp_slim.thermalThrottleTempC,
+  });
+  const [vramThresholds, setVramThresholds] = useState<Record<HardwareProfilerNodeId, number>>({
+    rtx5070: 90,
+    m5_unified: 90,
+    hp_slim: 90,
+  });
+  const [audioAlertsEnabled, setAudioAlertsEnabled] = useState(true);
+  const [desktopNotifyEnabled, setDesktopNotifyEnabled] = useState(false);
+  const [desktopNotifyNote, setDesktopNotifyNote] = useState<string | null>(null);
+  const [acknowledgedBreachKey, setAcknowledgedBreachKey] = useState<string | null>(null);
+  const [manualTestAlertAt, setManualTestAlertAt] = useState<string | null>(null);
+  const lastAudioAlertMsRef = useRef<number>(0);
+
   const spec = HARDWARE_PROFILER_SPECS[nodeId];
+  const customThermalLimitC = thermalThresholds[nodeId];
+  const customVramLimitPct = vramThresholds[nodeId];
 
   const activeHistory = useMemo(() => {
     if (sourceMode === 'imported') return importedHistory;
@@ -172,6 +202,139 @@ export const SiaHardwareProfiler: React.FC = () => {
   }, [sourceMode, importedHistory, bridgeHistory, simHistory]);
 
   const latest = activeHistory[activeHistory.length - 1] ?? null;
+
+  const isCustomThermalBreached = Boolean(latest && latest.temperatureC >= customThermalLimitC);
+  const isCustomVramBreached = Boolean(
+    latest && latest.vramUtilizationPct !== null && latest.vramUtilizationPct >= customVramLimitPct
+  );
+  const activeBreachKey = latest
+    ? `${nodeId}:${isCustomThermalBreached ? 'T' : ''}${isCustomVramBreached ? 'V' : ''}:${customThermalLimitC}:${customVramLimitPct}`
+    : null;
+  const hasLiveBreach = isCustomThermalBreached || isCustomVramBreached;
+  const showVisualAlertBanner =
+    Boolean(manualTestAlertAt) || (hasLiveBreach && acknowledgedBreachKey !== activeBreachKey);
+
+  const playThermalAlertChime = useCallback(() => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const playTone = (freq: number, start: number, dur: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, start);
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.11, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + dur + 0.02);
+      };
+      playTone(880, now, 0.14);
+      playTone(660, now + 0.16, 0.18);
+      window.setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, 600);
+    } catch {
+      // AudioContext unavailable or autoplay blocked in headless/sandbox context
+    }
+  }, []);
+
+  const dispatchDesktopNotification = useCallback((title: string, body: string) => {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body });
+      }
+    } catch {
+      // Desktop notifications unsupported in sandboxed iframe
+    }
+  }, []);
+
+  const handleToggleDesktopNotify = async () => {
+    if (desktopNotifyEnabled) {
+      setDesktopNotifyEnabled(false);
+      setDesktopNotifyNote(null);
+      return;
+    }
+    try {
+      if (typeof Notification === 'undefined') {
+        setDesktopNotifyNote('Desktop Notification API unavailable in this browser; visual & audio alerts remain active.');
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        setDesktopNotifyEnabled(true);
+        setDesktopNotifyNote(null);
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm === 'granted') {
+        setDesktopNotifyEnabled(true);
+        setDesktopNotifyNote(null);
+      } else {
+        setDesktopNotifyEnabled(false);
+        setDesktopNotifyNote('Desktop notification permission denied; visual & audio alerts remain active.');
+      }
+    } catch {
+      setDesktopNotifyEnabled(false);
+      setDesktopNotifyNote('Desktop notifications restricted inside embedded frame; visual & audio alerts remain active.');
+    }
+  };
+
+  const handleTriggerTestAlert = () => {
+    setManualTestAlertAt(new Date().toISOString().slice(11, 19) + 'Z');
+    setAcknowledgedBreachKey(null);
+    if (audioAlertsEnabled) {
+      playThermalAlertChime();
+    }
+    if (desktopNotifyEnabled) {
+      dispatchDesktopNotification(
+        `UMEP Thermal Alert Test · ${spec.shortLabel}`,
+        `Threshold armed at ${customThermalLimitC} °C / ${customVramLimitPct}% VRAM.`
+      );
+    }
+  };
+
+  // Trigger audio + optional desktop notification on threshold breach with 6s cooldown
+  useEffect(() => {
+    if (!hasLiveBreach || !latest) return;
+    if (acknowledgedBreachKey === activeBreachKey) return;
+    const nowMs = Date.now();
+    if (nowMs - lastAudioAlertMsRef.current < 6000) return;
+    lastAudioAlertMsRef.current = nowMs;
+
+    if (audioAlertsEnabled) {
+      playThermalAlertChime();
+    }
+    if (desktopNotifyEnabled) {
+      const reasons: string[] = [];
+      if (isCustomThermalBreached) {
+        reasons.push(`Temp ${latest.temperatureC.toFixed(1)} °C >= ${customThermalLimitC} °C`);
+      }
+      if (isCustomVramBreached && latest.vramUtilizationPct !== null) {
+        reasons.push(`VRAM ${latest.vramUtilizationPct.toFixed(1)}% >= ${customVramLimitPct}%`);
+      }
+      dispatchDesktopNotification(`Hardware Alert · ${spec.shortLabel}`, reasons.join(' · '));
+    }
+  }, [
+    hasLiveBreach,
+    latest,
+    acknowledgedBreachKey,
+    activeBreachKey,
+    audioAlertsEnabled,
+    desktopNotifyEnabled,
+    isCustomThermalBreached,
+    isCustomVramBreached,
+    customThermalLimitC,
+    customVramLimitPct,
+    spec.shortLabel,
+    playThermalAlertChime,
+    dispatchDesktopNotification,
+  ]);
 
   const handleSelectNode = (nextNode: HardwareProfilerNodeId) => {
     setNodeId(nextNode);
@@ -420,6 +583,18 @@ export const SiaHardwareProfiler: React.FC = () => {
             ))}
           </div>
 
+          {onOpenBatchPareto && (
+            <button
+              type="button"
+              data-testid="hw-open-batch-pareto-btn"
+              onClick={onOpenBatchPareto}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-blue-600/70 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Batch Pareto
+            </button>
+          )}
+
           <button
             type="button"
             data-testid="hw-collectors-toggle-btn"
@@ -593,6 +768,163 @@ export const SiaHardwareProfiler: React.FC = () => {
         </div>
       )}
 
+      {/* Customizable Thermal & VRAM Alert Thresholds + Audio/Desktop Alert Controls */}
+      <div
+        data-testid="hw-alert-controls"
+        className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+            <span>Thermal Alert</span>
+            <input
+              type="range"
+              min={55}
+              max={98}
+              step={1}
+              data-testid="hw-thermal-threshold-slider"
+              aria-label="Thermal warning threshold slider in Celsius"
+              value={customThermalLimitC}
+              onChange={(e) => {
+                const next = Math.max(55, Math.min(98, Number(e.target.value) || 80));
+                setThermalThresholds((prev) => ({ ...prev, [nodeId]: next }));
+                setAcknowledgedBreachKey(null);
+              }}
+              className="w-24 accent-rose-600"
+            />
+            <input
+              type="number"
+              min={55}
+              max={98}
+              data-testid="hw-thermal-threshold-input"
+              aria-label="Thermal warning threshold in Celsius"
+              value={customThermalLimitC}
+              onChange={(e) => {
+                const next = Math.max(55, Math.min(98, Number(e.target.value) || 80));
+                setThermalThresholds((prev) => ({ ...prev, [nodeId]: next }));
+                setAcknowledgedBreachKey(null);
+              }}
+              className="w-14 px-1.5 py-0.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            />
+            <span className="text-slate-400">°C</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+            <span>VRAM Alert</span>
+            <input
+              type="number"
+              min={60}
+              max={98}
+              data-testid="hw-vram-threshold-input"
+              aria-label="VRAM utilization alert threshold percent"
+              value={customVramLimitPct}
+              onChange={(e) => {
+                const next = Math.max(60, Math.min(98, Number(e.target.value) || 90));
+                setVramThresholds((prev) => ({ ...prev, [nodeId]: next }));
+                setAcknowledgedBreachKey(null);
+              }}
+              className="w-14 px-1.5 py-0.5 text-xs font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            />
+            <span className="text-slate-400">%</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="hw-alert-audio-toggle"
+            aria-pressed={audioAlertsEnabled}
+            onClick={() => setAudioAlertsEnabled((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-md border whitespace-nowrap ${
+              audioAlertsEnabled
+                ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {audioAlertsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{audioAlertsEnabled ? 'Audio On' : 'Audio Muted'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="hw-alert-desktop-toggle"
+            aria-pressed={desktopNotifyEnabled}
+            onClick={() => void handleToggleDesktopNotify()}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-md border whitespace-nowrap ${
+              desktopNotifyEnabled
+                ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {desktopNotifyEnabled ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+            <span>{desktopNotifyEnabled ? 'Desktop Alerts On' : 'Desktop Alerts'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="hw-alert-test-btn"
+            onClick={handleTriggerTestAlert}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md border border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap"
+          >
+            <AlertTriangle className="w-3 h-3" />
+            <span>Test Alert</span>
+          </button>
+        </div>
+      </div>
+
+      {desktopNotifyNote && (
+        <div className="px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+          {desktopNotifyNote}
+        </div>
+      )}
+
+      {/* Visual Thermal / VRAM Threshold Breach Alert Banner */}
+      {showVisualAlertBanner && (
+        <div
+          role="alert"
+          data-testid="hw-alert-banner"
+          className="px-4 py-2.5 border-b border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 text-rose-800 dark:text-rose-200 font-medium">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span className="font-mono">
+              {hasLiveBreach && latest ? (
+                <>
+                  THRESHOLD BREACH ({spec.shortLabel}):{' '}
+                  {isCustomThermalBreached && (
+                    <span>
+                      Temp {latest.temperatureC.toFixed(1)} °C exceeds custom {customThermalLimitC} °C limit (+
+                      {(latest.temperatureC - customThermalLimitC).toFixed(1)} °C)
+                    </span>
+                  )}
+                  {isCustomThermalBreached && isCustomVramBreached && ' · '}
+                  {isCustomVramBreached && latest.vramUtilizationPct !== null && (
+                    <span>
+                      VRAM {latest.vramUtilizationPct.toFixed(1)}% exceeds {customVramLimitPct}% cap
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  ALERT TEST FIRED ({manualTestAlertAt}) · {spec.shortLabel} armed at {customThermalLimitC} °C /{' '}
+                  {customVramLimitPct}% VRAM ({audioAlertsEnabled ? 'Web Audio chime played' : 'Audio muted'})
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="hw-alert-ack-btn"
+            onClick={() => {
+              setManualTestAlertAt(null);
+              if (activeBreachKey) setAcknowledgedBreachKey(activeBreachKey);
+            }}
+            className="px-2.5 py-1 text-[11px] font-medium rounded border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950 whitespace-nowrap"
+          >
+            Acknowledge
+          </button>
+        </div>
+      )}
+
       {/* 3 Instrument Panels or Honest Empty State */}
       {latest ? (
         <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800">
@@ -610,7 +942,7 @@ export const SiaHardwareProfiler: React.FC = () => {
               <span
                 data-testid="hw-profiler-vram"
                 className={`font-mono tabular-nums font-semibold whitespace-nowrap ${
-                  (latest.vramUtilizationPct ?? 0) >= 90
+                  isCustomVramBreached
                     ? 'text-amber-700 dark:text-amber-400'
                     : 'text-slate-900 dark:text-slate-100'
                 }`}
@@ -624,11 +956,13 @@ export const SiaHardwareProfiler: React.FC = () => {
               values={vramSeries}
               max={spec.vramTotalGb > 0 ? spec.vramTotalGb : spec.unifiedRamTotalGb}
               strokeClass={
-                (latest.vramUtilizationPct ?? 0) >= 90
+                isCustomVramBreached
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-blue-600 dark:text-blue-400'
               }
-              thresholdValue={spec.vramTotalGb > 0 ? spec.vramTotalGb * 0.92 : undefined}
+              thresholdValue={
+                spec.vramTotalGb > 0 ? spec.vramTotalGb * (customVramLimitPct / 100) : undefined
+              }
             />
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
               <span>KV Cache: {latest.kvCacheGb.toFixed(2)} GB</span>
@@ -669,7 +1003,7 @@ export const SiaHardwareProfiler: React.FC = () => {
               <span className="flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-400">
                 <Flame
                   className={`w-3.5 h-3.5 ${
-                    latest.thermalThrottleActive
+                    latest.thermalThrottleActive || isCustomThermalBreached
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-amber-600 dark:text-amber-400'
                   }`}
@@ -679,7 +1013,7 @@ export const SiaHardwareProfiler: React.FC = () => {
               <span
                 data-testid="hw-profiler-thermal"
                 className={`font-mono tabular-nums font-semibold whitespace-nowrap ${
-                  latest.thermalThrottleActive
+                  latest.thermalThrottleActive || isCustomThermalBreached
                     ? 'text-rose-700 dark:text-rose-400'
                     : 'text-emerald-700 dark:text-emerald-400'
                 }`}
@@ -687,6 +1021,8 @@ export const SiaHardwareProfiler: React.FC = () => {
                 {latest.temperatureC.toFixed(1)} °C ·{' '}
                 {latest.thermalThrottleActive
                   ? `THROTTLED -${latest.clockThrottlePct.toFixed(1)}%`
+                  : isCustomThermalBreached
+                  ? `ALERT >= ${customThermalLimitC}°C`
                   : 'NOMINAL'}
               </span>
             </div>
@@ -694,17 +1030,17 @@ export const SiaHardwareProfiler: React.FC = () => {
               values={tempSeries}
               max={100}
               strokeClass={
-                latest.thermalThrottleActive
+                latest.thermalThrottleActive || isCustomThermalBreached
                   ? 'text-rose-600 dark:text-rose-400'
                   : 'text-amber-600 dark:text-amber-400'
               }
-              thresholdValue={latest.thermalThrottleTempC}
+              thresholdValue={customThermalLimitC}
             />
             <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
               <span>
                 Clock: {latest.effectiveClockMhz} / {latest.baseClockMhz} MHz
               </span>
-              <span>Throttle Limit: {latest.thermalThrottleTempC} °C</span>
+              <span>Alert: {customThermalLimitC} °C (HW {latest.thermalThrottleTempC} °C)</span>
             </div>
           </div>
         </div>

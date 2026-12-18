@@ -1,23 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Check,
   Copy,
   Download,
   Pause,
   Play,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   StepForward,
   Terminal,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_AUTHORITY_RULES,
+  DEFAULT_WAL_EXPORT_COLUMNS,
   DEMO_CONFIG_SHA256,
   DEMO_EVR_BEARER_TOKEN,
   HANDOFF_DRIFT_AUDIT,
+  WAL_EXPORT_COLUMN_CATALOG,
+  WAL_EXPORT_COLUMN_PRESETS,
   SEED_AGENT_EVENTS,
   SEED_INTERACTIONS,
   SEED_OUTCOMES,
@@ -33,6 +41,7 @@ import {
   aggregateOutcomes,
   applyLiveStreamEvent,
   buildSignedCryptoJoinAuditReportJsonl,
+  buildUaiTelemetrySeries,
   compareEuclideanConventions,
   createAdversarialOutcomesJsonl,
   deriveOutcomeId,
@@ -40,6 +49,7 @@ import {
   evaluateAuthority,
   evaluateDualPopulationWilsonScenario,
   exportWalEvidenceLedgerArtifact,
+  filterWalEvidenceLedger,
   generateEvrUai1SpecArtifacts,
   ingestToolCompleted,
   reconcileOutcomesJsonl,
@@ -60,9 +70,12 @@ import {
   type OutcomesJsonlFaultPreset,
   type ProcessedStreamFrame,
   type SignedAuditReportExport,
+  type WalExportColumnId,
   type WalLedgerExportArtifact,
+  type WalLedgerSeverityFilter,
 } from '../engine/uai';
 import { EvrUcgiArchitecturePanel } from './EvrUcgiArchitecturePanel';
+import { UaiLatencyCryptoChart } from './UaiLatencyCryptoChart';
 
 type UaiFocusTab =
   | 'outcomes'
@@ -257,7 +270,11 @@ const AUTHORITY_SCENARIOS: Array<{
   },
 ];
 
-export const UaiContractsLab: React.FC = () => {
+export interface UaiContractsLabProps {
+  arenaOutcomes?: OutcomeSubmission[];
+}
+
+export const UaiContractsLab: React.FC<UaiContractsLabProps> = ({ arenaOutcomes = [] }) => {
   const [activeTab, setActiveTab] = useState<UaiFocusTab>('outcomes');
 
   // Tab 1: OutcomeStore & Real-Time SQLite Evidence Stream state
@@ -271,19 +288,73 @@ export const UaiContractsLab: React.FC = () => {
   const [subClientOutcomeId, setSubClientOutcomeId] = useState('');
   const [lastSubmitResult, setLastSubmitResult] = useState<OutcomeSubmitResult | null>(null);
 
-  // Real-time stream animation state for SQLite WAL Evidence Ledger
+  // Real-time stream animation & WAL search/severity filter state
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamCursor, setStreamCursor] = useState(0);
   const streamCursorRef = useRef(0);
   const [streamSpeedMs, setStreamSpeedMs] = useState<900 | 450>(900);
   const [streamFrames, setStreamFrames] = useState<ProcessedStreamFrame[]>([]);
   const [latestCommittedId, setLatestCommittedId] = useState<string | null>(null);
+  const [pulsingTraceKeys, setPulsingTraceKeys] = useState<Set<string>>(() => new Set());
+  const [pulsingWalIds, setPulsingWalIds] = useState<Set<string>>(() => new Set());
+  const pulseTimersRef = useRef<number[]>([]);
   const [lastWalExport, setLastWalExport] = useState<WalLedgerExportArtifact | null>(null);
   const [walImportNotice, setWalImportNotice] = useState<{
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
   const walFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [walQuery, setWalQuery] = useState('');
+  const [walSeverity, setWalSeverity] = useState<WalLedgerSeverityFilter>('all');
+  const [showWalColumnCustomizer, setShowWalColumnCustomizer] = useState(false);
+  const [selectedWalExportColumns, setSelectedWalExportColumns] = useState<WalExportColumnId[]>(
+    () => [...DEFAULT_WAL_EXPORT_COLUMNS]
+  );
+  const [exportFilteredRowsOnly, setExportFilteredRowsOnly] = useState(false);
+  const ingestedArenaKeysRef = useRef<Set<string>>(new Set());
+
+  const triggerTracePulse = useCallback((traceKey: string) => {
+    setPulsingTraceKeys((prev) => {
+      const next = new Set(prev);
+      next.add(traceKey);
+      return next;
+    });
+    const tid = window.setTimeout(() => {
+      setPulsingTraceKeys((prev) => {
+        if (!prev.has(traceKey)) return prev;
+        const next = new Set(prev);
+        next.delete(traceKey);
+        return next;
+      });
+    }, 2800);
+    pulseTimersRef.current.push(tid);
+  }, []);
+
+  const triggerWalPulse = useCallback((outcomeId: string) => {
+    setPulsingWalIds((prev) => {
+      const next = new Set(prev);
+      next.add(outcomeId);
+      return next;
+    });
+    const tid = window.setTimeout(() => {
+      setPulsingWalIds((prev) => {
+        if (!prev.has(outcomeId)) return prev;
+        const next = new Set(prev);
+        next.delete(outcomeId);
+        return next;
+      });
+    }, 2800);
+    pulseTimersRef.current.push(tid);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const tid of pulseTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      pulseTimersRef.current = [];
+    };
+  }, []);
 
   // Tab 2: Cryptographic Outcome Join, outcomes.jsonl Reconciliation & Retry-Aware Wilson (z=1.96) state
   const [cryptoSuiteReport, setCryptoSuiteReport] = useState<CryptoJoinRetrySuiteReport>(() =>
@@ -344,14 +415,16 @@ export const UaiContractsLab: React.FC = () => {
     const blueprint = UAI_LIVE_STREAM_EVENTS[idx];
     const frame = applyLiveStreamEvent(store, blueprint, nextCursor);
     setStreamFrames((prev) => [frame, ...prev]);
+    triggerTracePulse(`${frame.frameNo}-${frame.streamId}`);
     if (frame.committedOutcomeId) {
       setLatestCommittedId(frame.committedOutcomeId);
+      triggerWalPulse(frame.committedOutcomeId);
       setStoreVersion((v) => v + 1);
     }
     if (nextCursor >= UAI_LIVE_STREAM_EVENTS.length) {
       setIsStreaming(false);
     }
-  }, [store]);
+  }, [store, triggerTracePulse, triggerWalPulse]);
 
   useEffect(() => {
     if (!isStreaming) return;
@@ -365,11 +438,46 @@ export const UaiContractsLab: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [isStreaming, streamSpeedMs, stepStreamOnce]);
 
+  // Auto-ingest verified Eval Arena outcomes pushed from EvaluationGraphLab
+  useEffect(() => {
+    if (!arenaOutcomes || arenaOutcomes.length === 0) return;
+    let newlyCommitted = 0;
+    let lastId: string | null = null;
+    for (const item of arenaOutcomes) {
+      const key = `${item.trace_id}|${item.task_id}|${item.attempt_id}|${item.recorded_at}`;
+      if (ingestedArenaKeysRef.current.has(key)) continue;
+      ingestedArenaKeysRef.current.add(key);
+      const res = store.submit(item);
+      if (res.status === 201 || res.status === 200) {
+        newlyCommitted++;
+        lastId = res.record?.outcome_id ?? null;
+      }
+    }
+    if (newlyCommitted > 0) {
+      if (lastId) setLatestCommittedId(lastId);
+      setStoreVersion((v) => v + 1);
+      setWalImportNotice({
+        kind: 'success',
+        text: `Ingested ${newlyCommitted} live Eval Arena outcome${newlyCommitted === 1 ? '' : 's'} into SQLite WAL Ledger.`,
+      });
+    }
+  }, [arenaOutcomes, store]);
+
   // Derived aggregates (recomputed when storeVersion bumps)
   const storedRows = useMemo(() => {
     void storeVersion;
     return [...store.all()].reverse();
   }, [store, storeVersion]);
+
+  const walFiltered = useMemo(
+    () => filterWalEvidenceLedger(storedRows, streamFrames, walQuery, walSeverity),
+    [storedRows, streamFrames, walQuery, walSeverity]
+  );
+
+  const telemetrySeries = useMemo(
+    () => buildUaiTelemetrySeries(storedRows, streamFrames),
+    [storedRows, streamFrames]
+  );
 
   const aggregation = useMemo(() => aggregateOutcomes(storedRows, 0.85), [storedRows]);
 
@@ -438,6 +546,7 @@ export const UaiContractsLab: React.FC = () => {
     setLastSubmitResult(res);
     if (res.status === 201 && res.outcome_id) {
       setLatestCommittedId(res.outcome_id);
+      triggerWalPulse(res.outcome_id);
     }
     setStoreVersion((v) => v + 1);
   };
@@ -449,6 +558,8 @@ export const UaiContractsLab: React.FC = () => {
     setStreamCursor(0);
     setStreamFrames([]);
     setLatestCommittedId(null);
+    setPulsingTraceKeys(new Set());
+    setPulsingWalIds(new Set());
     setSubTraceId(SEED_TRACE_A);
     setSubTaskId('spark-patch-005');
     setSubAttemptId(0);
@@ -546,6 +657,49 @@ export const UaiContractsLab: React.FC = () => {
     const a = document.createElement('a');
     a.href = url;
     a.download = exported.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const toggleWalExportColumn = (colId: WalExportColumnId) => {
+    setSelectedWalExportColumns((prev) => {
+      if (prev.includes(colId)) {
+        if (prev.length <= 1) return prev; // Keep at least 1 column selected
+        return prev.filter((id) => id !== colId);
+      }
+      return [...prev, colId];
+    });
+  };
+
+  const moveWalExportColumn = (colId: WalExportColumnId, direction: -1 | 1) => {
+    setSelectedWalExportColumns((prev) => {
+      const idx = prev.indexOf(colId);
+      if (idx === -1) return prev;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const handleExportWalLedger = (format: 'csv' | 'json') => {
+    const outcomesToExport = exportFilteredRowsOnly ? walFiltered.outcomes : storedRows;
+    const tracesToExport = exportFilteredRowsOnly ? walFiltered.traces : streamFrames;
+    const artifact = exportWalEvidenceLedgerArtifact(
+      outcomesToExport,
+      tracesToExport,
+      format,
+      new Date().toISOString(),
+      { selectedColumns: selectedWalExportColumns }
+    );
+    setLastWalExport(artifact);
+    const blob = new Blob([artifact.content], { type: artifact.mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = artifact.filename;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -885,6 +1039,94 @@ export const UaiContractsLab: React.FC = () => {
                 </button>
               </div>
 
+              {/* Real-Time Text Query & Severity Filter Bar (filters both Stream & WAL Table) */}
+              <div
+                data-testid="uai-wal-filter-bar"
+                className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70"
+              >
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    data-testid="uai-wal-search-input"
+                    value={walQuery}
+                    onChange={(e) => setWalQuery(e.target.value)}
+                    placeholder="Search traces, outcome_id, SHA-256 payload/config hashes, task_id, tool, or notes..."
+                    aria-label="Search SQLite WAL execution traces and cryptographic hashes"
+                    className="w-full pl-8 pr-8 py-1.5 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                  {walQuery && (
+                    <button
+                      type="button"
+                      data-testid="uai-wal-search-clear-btn"
+                      onClick={() => setWalQuery('')}
+                      aria-label="Clear search query"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div
+                    role="group"
+                    aria-label="Filter WAL evidence by severity"
+                    className="inline-flex flex-wrap items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[11px]"
+                  >
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'verified_pass', label: 'Verified Pass' },
+                        { id: 'failed_rejected', label: 'Failed / Rejected' },
+                        { id: 'unverified_null', label: 'Unverified Null' },
+                        { id: 'conflict_error', label: 'Conflicts / 4xx' },
+                      ] as const
+                    ).map((sev) => (
+                      <button
+                        key={sev.id}
+                        type="button"
+                        data-testid={`uai-wal-severity-${sev.id}`}
+                        onClick={() => setWalSeverity(sev.id)}
+                        className={`px-2 py-1 rounded transition-colors whitespace-nowrap ${
+                          walSeverity === sev.id
+                            ? sev.id === 'failed_rejected' || sev.id === 'conflict_error'
+                              ? 'bg-rose-600 text-white font-medium'
+                              : sev.id === 'verified_pass'
+                              ? 'bg-emerald-600 text-white font-medium'
+                              : 'bg-blue-600 text-white font-medium'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {sev.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <span
+                    data-testid="uai-wal-filter-summary"
+                    className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap px-1"
+                  >
+                    {walFiltered.outcomes.length}/{walFiltered.counts.allOutcomes} WAL ·{' '}
+                    {walFiltered.traces.length}/{walFiltered.counts.allTraces} traces
+                  </span>
+
+                  {(walQuery.trim() !== '' || walSeverity !== 'all') && (
+                    <button
+                      type="button"
+                      data-testid="uai-wal-reset-filters-btn"
+                      onClick={() => {
+                        setWalQuery('');
+                        setWalSeverity('all');
+                      }}
+                      className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div
                 data-testid="uai-live-stream-feed"
                 className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 divide-y divide-slate-200/80 dark:divide-slate-800/80 max-h-56 overflow-y-auto"
@@ -897,57 +1139,96 @@ export const UaiContractsLab: React.FC = () => {
                       and SQLite WAL commits animate into the ledger.
                     </span>
                   </div>
+                ) : walFiltered.traces.length === 0 ? (
+                  <div
+                    data-testid="uai-stream-empty-filter"
+                    className="p-4 text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    No execution trace frames match the active query/severity filter ({streamFrames.length} total captured).
+                  </div>
                 ) : (
-                  streamFrames.map((frame) => (
-                    <div
-                      key={`${frame.frameNo}-${frame.streamId}`}
-                      className="uai-stream-enter px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
-                          #{String(frame.frameNo).padStart(2, '0')}
-                        </span>
-                        <span
-                          className={`font-mono font-semibold text-[11px] shrink-0 ${
-                            frame.stageReached === 'WAL_COMMITTED'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : frame.stageReached === 'ALLOWLIST_REJECTED'
-                              ? 'text-rose-700 dark:text-rose-400'
-                              : frame.stageReached === 'WAL_CONFLICT_NOOP'
-                              ? 'text-amber-700 dark:text-amber-400'
-                              : 'text-blue-700 dark:text-blue-400'
-                          }`}
-                        >
-                          {frame.kind}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 shrink-0">
-                          {frame.task_id} (att {frame.attempt_id})
-                        </span>
-                        <span className="text-slate-600 dark:text-slate-400 truncate">
-                          {frame.summary}
-                        </span>
+                  walFiltered.traces.map((frame) => {
+                    const traceKey = `${frame.frameNo}-${frame.streamId}`;
+                    const isPulsing = pulsingTraceKeys.has(traceKey);
+                    const pulseClass = isPulsing
+                      ? frame.stageReached === 'WAL_COMMITTED'
+                        ? 'uai-badge-pulse-emerald'
+                        : frame.stageReached === 'ALLOWLIST_REJECTED'
+                        ? 'uai-badge-pulse-rose'
+                        : frame.stageReached === 'WAL_CONFLICT_NOOP'
+                        ? 'uai-badge-pulse-amber'
+                        : 'uai-badge-pulse-blue'
+                      : '';
+                    const badgeTone =
+                      frame.httpStatus === 201 || frame.httpStatus === 200
+                        ? frame.stageReached === 'WAL_COMMITTED'
+                          ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                          : 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : frame.httpStatus === 409
+                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                        : 'border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300';
+
+                    return (
+                      <div
+                        key={traceKey}
+                        data-testid={`uai-stream-row-${frame.frameNo}`}
+                        className={`uai-stream-enter px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs transition-colors duration-300 ${
+                          isPulsing
+                            ? 'bg-blue-50/45 dark:bg-blue-950/25'
+                            : 'hover:bg-slate-100/60 dark:hover:bg-slate-900/60'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                            #{String(frame.frameNo).padStart(2, '0')}
+                          </span>
+                          <span
+                            className={`font-mono font-semibold text-[11px] shrink-0 ${
+                              frame.stageReached === 'WAL_COMMITTED'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : frame.stageReached === 'ALLOWLIST_REJECTED'
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : frame.stageReached === 'WAL_CONFLICT_NOOP'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-blue-700 dark:text-blue-400'
+                            }`}
+                          >
+                            {frame.kind}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 shrink-0">
+                            {frame.task_id} (att {frame.attempt_id})
+                          </span>
+                          <span className="text-slate-600 dark:text-slate-400 truncate">
+                            {frame.summary}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] shrink-0 text-slate-500 dark:text-slate-400">
+                          <span className="text-blue-700 dark:text-blue-400">
+                            {frame.executionLatencyMs.toFixed(0)}ms
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {frame.cryptoVerifySpeedOps.toFixed(0)}/s
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{frame.digestShort}…</span>
+                          <span
+                            data-testid={isPulsing ? 'uai-trace-pulse-badge' : undefined}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${badgeTone} ${pulseClass}`}
+                          >
+                            HTTP {frame.httpStatus}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] shrink-0 text-slate-500 dark:text-slate-400">
-                        <span>{frame.digestShort}…</span>
-                        <span aria-hidden="true">·</span>
-                        <span
-                          className={
-                            frame.httpStatus === 201 || frame.httpStatus === 200
-                              ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                              : frame.httpStatus === 409
-                              ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                              : 'text-rose-700 dark:text-rose-400 font-semibold'
-                          }
-                        >
-                          HTTP {frame.httpStatus}
-                        </span>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
           </section>
+
+          {/* Streaming Execution Latency & Cryptographic Verification Speed Chart */}
+          <UaiLatencyCryptoChart series={telemetrySeries} isStreaming={isStreaming} />
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* POST /v1/telemetry/outcomes Simulator */}
@@ -1386,23 +1667,24 @@ export const UaiContractsLab: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  data-testid="uai-wal-columns-toggle-btn"
+                  aria-expanded={showWalColumnCustomizer}
+                  onClick={() => setShowWalColumnCustomizer((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                    showWalColumnCustomizer
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">
+                    Columns ({selectedWalExportColumns.length}/{WAL_EXPORT_COLUMN_CATALOG.length})
+                  </span>
+                </button>
+                <button
+                  type="button"
                   data-testid="uai-wal-export-csv-btn"
-                  onClick={() => {
-                    const artifact = exportWalEvidenceLedgerArtifact(
-                      storedRows,
-                      streamFrames,
-                      'csv',
-                      new Date().toISOString()
-                    );
-                    setLastWalExport(artifact);
-                    const blob = new Blob([artifact.content], { type: artifact.mimeType });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = artifact.filename;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
+                  onClick={() => handleExportWalLedger('csv')}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1411,22 +1693,7 @@ export const UaiContractsLab: React.FC = () => {
                 <button
                   type="button"
                   data-testid="uai-wal-export-json-btn"
-                  onClick={() => {
-                    const artifact = exportWalEvidenceLedgerArtifact(
-                      storedRows,
-                      streamFrames,
-                      'json',
-                      new Date().toISOString()
-                    );
-                    setLastWalExport(artifact);
-                    const blob = new Blob([artifact.content], { type: artifact.mimeType });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = artifact.filename;
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
+                  onClick={() => handleExportWalLedger('json')}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1434,6 +1701,148 @@ export const UaiContractsLab: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {showWalColumnCustomizer && (
+              <div
+                data-testid="uai-wal-column-customizer"
+                className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Customize Exported CSV &amp; JSON Columns
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Toggle fields and adjust column order before downloading. Both CSV headers and JSON object keys reflect this schema.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {WAL_EXPORT_COLUMN_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`uai-wal-col-preset-${preset.id}`}
+                        onClick={() => setSelectedWalExportColumns([...preset.columns])}
+                        className="px-2.5 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <label className="inline-flex items-center gap-1.5 pl-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        data-testid="uai-wal-export-filtered-toggle"
+                        checked={exportFilteredRowsOnly}
+                        onChange={(e) => setExportFilteredRowsOnly(e.target.checked)}
+                      />
+                      <span>
+                        Export filtered rows only ({walFiltered.outcomes.length} outcomes / {walFiltered.traces.length} traces)
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Ordered Column Selector Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {WAL_EXPORT_COLUMN_CATALOG.map((col) => {
+                    const orderIdx = selectedWalExportColumns.indexOf(col.id);
+                    const isChecked = orderIdx !== -1;
+                    const isOnlyRemaining = isChecked && selectedWalExportColumns.length <= 1;
+                    return (
+                      <div
+                        key={col.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded border transition-colors ${
+                          isChecked
+                            ? 'border-blue-300 dark:border-blue-800/80 bg-white dark:bg-slate-900'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-100/50 dark:bg-slate-950/50 opacity-75'
+                        }`}
+                      >
+                        <label className="flex items-start gap-2 min-w-0 cursor-pointer flex-1">
+                          <input
+                            type="checkbox"
+                            data-testid={`uai-wal-col-check-${col.id}`}
+                            checked={isChecked}
+                            disabled={isOnlyRemaining}
+                            onChange={() => toggleWalExportColumn(col.id)}
+                            className="mt-0.5 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              {isChecked && (
+                                <span className="font-mono tabular-nums text-[10px] text-blue-700 dark:text-blue-400 font-semibold">
+                                  #{orderIdx + 1}
+                                </span>
+                              )}
+                              <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {col.label}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              CSV: {col.csvHeader} · JSON: {col.jsonOutcomeKey}
+                            </div>
+                          </div>
+                        </label>
+                        {isChecked && (
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              aria-label={`Move ${col.label} earlier in export order`}
+                              data-testid={`uai-wal-col-up-${col.id}`}
+                              disabled={orderIdx === 0}
+                              onClick={() => moveWalExportColumn(col.id, -1)}
+                              className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Move ${col.label} later in export order`}
+                              data-testid={`uai-wal-col-down-${col.id}`}
+                              disabled={orderIdx === selectedWalExportColumns.length - 1}
+                              onClick={() => moveWalExportColumn(col.id, 1)}
+                              className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-30"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Ordered Header Preview */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="min-w-0 font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                    <span className="text-slate-500 mr-1.5">Active CSV header order:</span>
+                    <span
+                      data-testid="uai-wal-columns-preview"
+                      className="text-slate-900 dark:text-slate-100"
+                    >
+                      {selectedWalExportColumns.join(',')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleExportWalLedger('csv')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3" />
+                      Download Custom CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportWalLedger('json')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded bg-blue-700 hover:bg-blue-800 text-white whitespace-nowrap"
+                    >
+                      <Download className="w-3 h-3" />
+                      Download Custom JSON
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {walImportNotice && (
               <div
@@ -1455,7 +1864,7 @@ export const UaiContractsLab: React.FC = () => {
               >
                 <span className="text-emerald-800 dark:text-emerald-300">
                   Exported {lastWalExport.filename} ({lastWalExport.outcomeCount} outcomes +{' '}
-                  {lastWalExport.executionTraceCount} execution traces)
+                  {lastWalExport.executionTraceCount} traces · {lastWalExport.selectedColumns.length} cols)
                 </span>
                 <span className="text-slate-600 dark:text-slate-400">
                   SHA-256: {lastWalExport.artifactSha256.slice(0, 16)}…
@@ -1467,7 +1876,7 @@ export const UaiContractsLab: React.FC = () => {
               <table data-testid="uai-outcome-ledger-table" className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
-                    <th className="py-2 pr-3 font-medium">outcome_id</th>
+                    <th className="py-2 pr-3 font-medium">outcome_id / sha256</th>
                     <th className="py-2 px-3 font-medium">task_id</th>
                     <th className="py-2 px-3 font-medium text-right">attempt</th>
                     <th className="py-2 px-3 font-medium">tier</th>
@@ -1477,54 +1886,78 @@ export const UaiContractsLab: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono tabular-nums">
-                  {storedRows.map((row) => {
-                    const isFresh = row.outcome_id === latestCommittedId;
-                    return (
-                      <tr
-                        key={row.outcome_id}
-                        className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
-                          isFresh
-                            ? 'uai-wal-commit bg-emerald-50/70 dark:bg-emerald-950/30'
-                            : ''
-                        }`}
+                  {walFiltered.outcomes.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={7}
+                        data-testid="uai-outcome-ledger-empty"
+                        className="py-6 text-center font-sans text-xs text-slate-500 dark:text-slate-400"
                       >
-                        <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">
-                          {row.outcome_id.slice(0, 12)}…
-                          {isFresh && (
-                            <span className="ml-1.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                              NEW WAL
+                        No WAL outcomes match{' '}
+                        {walQuery.trim() ? `query "${walQuery.trim()}"` : 'the active severity filter'}.
+                      </td>
+                    </tr>
+                  ) : (
+                    walFiltered.outcomes.map((row) => {
+                      const isFresh = row.outcome_id === latestCommittedId;
+                      const isPulsingWal = pulsingWalIds.has(row.outcome_id);
+                      return (
+                        <tr
+                          key={row.outcome_id}
+                          className={`transition-colors duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/40 ${
+                            isFresh || isPulsingWal
+                              ? 'uai-wal-commit bg-emerald-50/70 dark:bg-emerald-950/30'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{row.outcome_id.slice(0, 12)}…</span>
+                              {(isFresh || isPulsingWal) && (
+                                <span
+                                  data-testid="uai-wal-new-badge"
+                                  className={`px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/70 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap ${
+                                    isPulsingWal ? 'uai-badge-pulse-emerald' : ''
+                                  }`}
+                                >
+                                  NEW WAL · SHA-256
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                              hash {row.payload_hash.slice(0, 10)}… · trace {row.trace_id.slice(0, 8)}…
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-slate-900 dark:text-slate-100">{row.task_id}</td>
+                          <td className="py-2 px-3 text-right text-slate-800 dark:text-slate-200">
+                            {row.attempt_id}
+                          </td>
+                          <td className="py-2 px-3 font-sans text-slate-600 dark:text-slate-400">
+                            {row.tier}
+                          </td>
+                          <td className="py-2 px-3">
+                            <span
+                              className={
+                                row.verified === true
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                  : row.verified === false
+                                  ? 'text-rose-700 dark:text-rose-400 font-semibold'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }
+                            >
+                              {row.verified === null ? 'null' : String(row.verified)}
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-slate-900 dark:text-slate-100">{row.task_id}</td>
-                        <td className="py-2 px-3 text-right text-slate-800 dark:text-slate-200">
-                          {row.attempt_id}
-                        </td>
-                        <td className="py-2 px-3 font-sans text-slate-600 dark:text-slate-400">
-                          {row.tier}
-                        </td>
-                        <td className="py-2 px-3">
-                          <span
-                            className={
-                              row.verified === true
-                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                                : row.verified === false
-                                ? 'text-rose-700 dark:text-rose-400 font-semibold'
-                                : 'text-slate-500 dark:text-slate-400'
-                            }
-                          >
-                            {row.verified === null ? 'null' : String(row.verified)}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-slate-500 dark:text-slate-400">
-                          {row.recorded_at.slice(11, 19)}Z
-                        </td>
-                        <td className="py-2 pl-3 font-sans text-slate-600 dark:text-slate-400 max-w-xs truncate">
-                          {row.notes}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          </td>
+                          <td className="py-2 px-3 text-slate-500 dark:text-slate-400">
+                            {row.recorded_at.slice(11, 19)}Z
+                          </td>
+                          <td className="py-2 pl-3 font-sans text-slate-600 dark:text-slate-400 max-w-xs truncate">
+                            {row.notes}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>

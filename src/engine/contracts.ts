@@ -581,6 +581,16 @@ export const DOMAIN_MAPPINGS: DomainMapping[] = [
     ecosystemBoundary: 'Connective foundation unifying Nova-Claw, EVRD, UMEP, Local Spark, dtevolve, UAI, and Obsidian under verified execution contracts',
     minLevel: 'standard',
   },
+  {
+    number: '17',
+    id: 'evr_omega',
+    name: 'EVR Ω — Adaptive Model Foundry (Maximum Smart)',
+    shortName: '17. EVR Ω Foundry',
+    group: 'control',
+    subEngines: ['Maximum Smart Optimizer', 'English Cognitive Hybrid (25/75)', '6-Layer Memory & Modular Teaching'],
+    ecosystemBoundary: 'Autonomous hardware discovery, exact M_W + M_KV + GRU feasibility math, Pareto selection, and regression-gated modular teaching',
+    minLevel: 'standard',
+  },
 ];
 
 export const HARDWARE_NODES: HardwareNodeProfile[] = [

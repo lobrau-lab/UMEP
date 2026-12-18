@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, Package, Radar, Sparkles } from 'lucide-react';
 
 export interface WorkflowPipelineBarProps {
   activeDomain: string;
@@ -7,6 +7,7 @@ export interface WorkflowPipelineBarProps {
   onToggleCollapse: () => void;
   onNavigateDomain: (domainId: string) => void;
   onPromoteSpecialization: () => void;
+  onOpenRigBundle?: () => void;
   specLabel: string;
   ramFitsCap: boolean;
   ramUsageText: string;
@@ -22,6 +23,7 @@ export const WorkflowPipelineBar: React.FC<WorkflowPipelineBarProps> = ({
   onToggleCollapse,
   onNavigateDomain,
   onPromoteSpecialization,
+  onOpenRigBundle,
   specLabel,
   ramFitsCap,
   ramUsageText,
@@ -95,15 +97,41 @@ export const WorkflowPipelineBar: React.FC<WorkflowPipelineBarProps> = ({
             </span>
           </div>
 
-          <button
-            type="button"
-            data-testid="pipeline-promote-spec-btn"
-            onClick={onPromoteSpecialization}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Promote Spec to Pipeline
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="pipeline-evr-omega-btn"
+              onClick={() => onNavigateDomain('evr_omega')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                activeDomain === 'evr_omega'
+                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Radar className="w-3.5 h-3.5" />
+              EVR Ω Smart
+            </button>
+            {onOpenRigBundle && (
+              <button
+                type="button"
+                data-testid="pipeline-rig-bundle-btn"
+                onClick={onOpenRigBundle}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                <Package className="w-3.5 h-3.5" />
+                Rig Bundle (.zip)
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="pipeline-promote-spec-btn"
+              onClick={onPromoteSpecialization}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Promote Spec to Pipeline
+            </button>
+          </div>
         </div>
 
         {!collapsed && (

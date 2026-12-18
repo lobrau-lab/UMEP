@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
@@ -18,6 +20,11 @@ import {
   normalizeIngestedTelemetryPayload,
   resolveNodeId,
 } from './src/engine/telemetryBridge.ts';
+import {
+  normalizeTrainingTelemetryPoint,
+  sanitizeRunId,
+  type TrainingTelemetryPoint,
+} from './src/engine/trainingTelemetry.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -168,6 +175,37 @@ async function createApp() {
       geminiReady: isGeminiConfigured(),
       model: 'gemini-4-hydrogen',
       telemetryBridgeReady: true,
+      foundryHostProbeReady: true,
+    });
+  });
+
+  // Real non-destructive host hardware discovery (Node os module; unknown GPU/VRAM remains explicitly null)
+  app.get('/api/foundry/host-probe', (_req: Request, res: Response) => {
+    const cpus = os.cpus();
+    const logicalCores = cpus.length;
+    const cpuModel = cpus[0]?.model?.trim() || 'Unknown CPU';
+    const totalRamGb = Number((os.totalmem() / 1024 ** 3).toFixed(2));
+    const freeRamGb = Number((os.freemem() / 1024 ** 3).toFixed(2));
+    const hostnameHash = crypto
+      .createHash('sha256')
+      .update(`${os.hostname()}|${os.platform()}|${os.arch()}`)
+      .digest('hex')
+      .slice(0, 16);
+
+    res.json({
+      hostnameHash,
+      platform: os.platform(),
+      release: os.release(),
+      arch: os.arch(),
+      cpuModel,
+      logicalCores,
+      physicalCores: null, // Not directly exposed by Node os.cpus() without fabricating SMT assumptions
+      totalRamGb,
+      freeRamGb,
+      uptimeSec: Math.round(os.uptime()),
+      gpuDetected: null, // Never fabricate GPU capabilities on unknown container/host
+      vramTotalGb: null,
+      timestamp: new Date().toISOString(),
     });
   });
 
@@ -313,6 +351,142 @@ async function createApp() {
       telemetryTickCounters.hp_slim = 0;
     }
     res.json({ cleared: true });
+  });
+
+  // Live Training Run Telemetry Bridge (bounded per-run ring buffers)
+  const MAX_TRAINING_POINTS_PER_RUN = 500;
+  const MAX_TRAINING_RUNS = 12;
+  const trainingRunBuffers = new Map<string, TrainingTelemetryPoint[]>();
+  let trainingLastIngestAt: string | null = null;
+
+  app.post('/api/training/telemetry/ingest', (req: Request, res: Response) => {
+    const body = req.body;
+    const rawItems: unknown[] = Array.isArray(body)
+      ? body
+      : body && typeof body === 'object' && Array.isArray((body as { points?: unknown }).points)
+      ? (body as { points: unknown[] }).points
+      : [body];
+
+    if (rawItems.length === 0 || rawItems.length > 64) {
+      res.status(400).json({
+        error: 'Provide between 1 and 64 training telemetry records per request.',
+        code: 'INVALID_TRAINING_BATCH',
+      });
+      return;
+    }
+
+    const accepted: TrainingTelemetryPoint[] = [];
+    let rejected = 0;
+
+    for (const item of rawItems) {
+      const normalized = normalizeTrainingTelemetryPoint(item, {
+        provenance: 'LIVE_HTTP_PUSH',
+      });
+      if (!normalized.ok) {
+        rejected++;
+        continue;
+      }
+      const pt = normalized.point;
+      if (!trainingRunBuffers.has(pt.runId) && trainingRunBuffers.size >= MAX_TRAINING_RUNS) {
+        const oldestKey = trainingRunBuffers.keys().next().value;
+        if (oldestKey) trainingRunBuffers.delete(oldestKey);
+      }
+      const arr = trainingRunBuffers.get(pt.runId) ?? [];
+      arr.push(pt);
+      if (arr.length > MAX_TRAINING_POINTS_PER_RUN) {
+        arr.splice(0, arr.length - MAX_TRAINING_POINTS_PER_RUN);
+      }
+      trainingRunBuffers.set(pt.runId, arr);
+      accepted.push(pt);
+    }
+
+    if (accepted.length === 0) {
+      res.status(400).json({
+        error: 'No valid training telemetry records found (requires finite loss or eval_loss).',
+        code: 'TRAINING_TELEMETRY_INVALID',
+      });
+      return;
+    }
+
+    trainingLastIngestAt = new Date().toISOString();
+    res.status(201).json({
+      accepted: accepted.length,
+      rejected,
+      lastIngestAt: trainingLastIngestAt,
+      latest: accepted[accepted.length - 1],
+    });
+  });
+
+  app.get('/api/training/telemetry/latest', (req: Request, res: Response) => {
+    const rawRun = typeof req.query.runId === 'string' ? req.query.runId.trim() : '';
+    const runs = Array.from(trainingRunBuffers.keys());
+    const activeRunId = rawRun ? sanitizeRunId(rawRun) : runs[runs.length - 1] ?? '';
+    const points = activeRunId ? trainingRunBuffers.get(activeRunId) ?? [] : [];
+    res.json({
+      bridgeActive: true,
+      lastIngestAt: trainingLastIngestAt,
+      runs,
+      activeRunId,
+      points,
+    });
+  });
+
+  app.delete('/api/training/telemetry/clear', (req: Request, res: Response) => {
+    const rawRun = typeof req.query.runId === 'string' ? req.query.runId.trim() : '';
+    if (rawRun) {
+      trainingRunBuffers.delete(sanitizeRunId(rawRun));
+    } else {
+      trainingRunBuffers.clear();
+    }
+    res.json({ cleared: true });
+  });
+
+  // Server-Side Gemini Evaluation Endpoint for Eval Arena (keeps GEMINI_API_KEY strictly on server)
+  app.post('/api/eval/run-gemini', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt || prompt.length > 4000) {
+        res.status(400).json({
+          error: 'Evaluation prompt is required and must be 4000 characters or fewer.',
+          code: 'INVALID_EVAL_PROMPT',
+        });
+        return;
+      }
+      const mode: SpecializationMode = VALID_MODES.has(body.mode as SpecializationMode)
+        ? (body.mode as SpecializationMode)
+        : 'mode_c_hybrid';
+      const language =
+        body.language === 'English' || VALID_LANGS.has(body.language as SupportedCodeLanguage)
+          ? (body.language as SupportedCodeLanguage | 'English')
+          : mode === 'mode_a_english'
+          ? 'English'
+          : 'Python';
+
+      const ai = createGeminiClient();
+      const started = Date.now();
+      const interaction = await runGeminiInteractionWithRetry(() =>
+        ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction:
+            mode === 'mode_a_english'
+              ? 'Respond strictly in natural English prose with zero foreign-language phrases and zero code blocks.'
+              : `Respond strictly in English with clean, production-grade ${language} code inside balanced fenced code blocks and English docstrings.`,
+          input: prompt,
+          store: false,
+          generation_config: { thinking_level: 'low' },
+        })
+      );
+      const latencyMs = Math.max(1, Date.now() - started);
+      res.json({
+        modelId: 'gemini-4-hydrogen',
+        response: interaction.output_text?.trim() ?? '',
+        latencyMs,
+      });
+    } catch (err: unknown) {
+      const mapped = formatUpstreamError(err);
+      res.status(mapped.status).json({ error: mapped.error, code: mapped.code });
+    }
   });
 
   app.post('/api/specialization/synthesize', async (req: Request, res: Response) => {

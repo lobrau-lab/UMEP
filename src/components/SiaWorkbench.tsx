@@ -33,8 +33,9 @@ import {
 } from '../engine/sia';
 import { SiaLineageCatalog } from './SiaLineageCatalog';
 import { SiaHardwareProfiler } from './SiaHardwareProfiler';
+import { SiaBatchParetoSimulator } from './SiaBatchParetoSimulator';
 
-type SiaTab = 'ucre' | 'acceptance' | 'governance' | 'lineage';
+type SiaTab = 'ucre' | 'acceptance' | 'governance' | 'batch_pareto' | 'lineage';
 
 const STATUS_TEXT_CLASS: Record<string, string> = {
   PASSED: 'text-emerald-700 dark:text-emerald-400',
@@ -205,6 +206,7 @@ export const SiaWorkbench: React.FC = () => {
               { id: 'ucre', label: 'UCRE & CECI Engine', icon: GitBranch },
               { id: 'acceptance', label: 'SIA-F1 Acceptance & UEC', icon: Workflow },
               { id: 'governance', label: 'UGIR, SEVE, URI & Governance', icon: Shield },
+              { id: 'batch_pareto', label: 'Batch Pareto Simulator', icon: Layers },
               { id: 'lineage', label: `Python Lineage (${UPLOADED_LINEAGE_SCRIPTS.length})`, icon: Compass },
             ] as const
           ).map((tab) => {
@@ -233,7 +235,7 @@ export const SiaWorkbench: React.FC = () => {
       </div>
 
       {/* Real-Time Local Hardware Profiler (VRAM, Unified Bandwidth & Thermal Throttles) */}
-      <SiaHardwareProfiler />
+      <SiaHardwareProfiler onOpenBatchPareto={() => setActiveTab('batch_pareto')} />
 
       {/* TAB 1: UCRE & CECI 6-Layer Engine */}
       {activeTab === 'ucre' && (
@@ -1385,7 +1387,10 @@ export const SiaWorkbench: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 4: 15 Uploaded Python Lineage Scripts & Live Source Inspector */}
+      {/* TAB 4: Multi-Target Batch Hardware Simulation vs Pareto Optimization Constraints */}
+      {activeTab === 'batch_pareto' && <SiaBatchParetoSimulator />}
+
+      {/* TAB 5: 15 Uploaded Python Lineage Scripts & Live Source Inspector */}
       {activeTab === 'lineage' && <SiaLineageCatalog />}
     </div>
   );

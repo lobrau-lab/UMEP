@@ -39,6 +39,7 @@ export interface CommandPaletteModalProps {
   jobs: JobLeaseRecord[];
   onNavigateDomain: (domainId: string) => void;
   onPromoteSpecialization: () => void;
+  onOpenRigBundle?: () => void;
   onExportBackup: () => void;
   onTriggerImportBackup: () => void;
   onToggleTheme: () => void;
@@ -54,6 +55,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   jobs,
   onNavigateDomain,
   onPromoteSpecialization,
+  onOpenRigBundle,
   onExportBackup,
   onTriggerImportBackup,
   onToggleTheme,
@@ -68,6 +70,32 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
     // Quick workflow actions first
     list.push(
+      {
+        id: 'action-evr-omega-smart',
+        category: 'Action',
+        title: 'Run EVR Ω Maximum Smart Optimizer (Auto-Scan Device)',
+        subtitle: 'Discover live hardware limits, compute exact M_W + M_KV + GRU feasibility, and pick Pareto-optimal English hybrid model',
+        keywords: 'evr omega maximum smart preset optimizer hardware scan gru kv cache pareto teaching',
+        onSelect: () => {
+          onNavigateDomain('evr_omega');
+          onClose();
+        },
+      },
+      ...(onOpenRigBundle
+        ? [
+            {
+              id: 'action-rig-bundle',
+              category: 'Action' as const,
+              title: 'Export One-Click Rig Deployment Bundle (.zip)',
+              subtitle: 'Download 8-file Makefile, pruner, 20 GB QLoRA trainer, callback & local OpenAI launcher',
+              keywords: 'rig bundle zip deploy makefile rtx 5070 m5 mlx hp slim cpu',
+              onSelect: () => {
+                onOpenRigBundle();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'action-promote-spec',
         category: 'Action',
@@ -184,6 +212,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     jobs,
     onNavigateDomain,
     onPromoteSpecialization,
+    onOpenRigBundle,
     onExportBackup,
     onTriggerImportBackup,
     onToggleTheme,

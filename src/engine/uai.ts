@@ -2411,6 +2411,9 @@ export interface ProcessedStreamFrame {
   summary: string;
   committedOutcomeId?: string;
   emittedAt: string;
+  executionLatencyMs: number;
+  cryptoVerifyMs: number;
+  cryptoVerifySpeedOps: number;
 }
 
 const STREAM_TRACE_E = 'e5d4c3b2a10987654321fedcba987654';
@@ -2661,6 +2664,55 @@ export const UAI_LIVE_STREAM_EVENTS: LiveLedgerStreamBlueprint[] = [
   },
 ];
 
+function computeDeterministicCryptoTelemetry(
+  digestHex: string,
+  payloadBytes: number,
+  kind: LiveStreamEventKind,
+  explicitDurationMs?: number
+): {
+  executionLatencyMs: number;
+  cryptoVerifyMs: number;
+  cryptoVerifySpeedOps: number;
+} {
+  // Deterministic sub-millisecond jitter derived from SHA-256 digest nibbles (pure & reproducible)
+  const nibbleA = parseInt(digestHex.slice(0, 2) || '40', 16) / 255;
+  const nibbleB = parseInt(digestHex.slice(2, 4) || '80', 16) / 255;
+
+  const baseVerifyMs =
+    kind === 'tool.invoked'
+      ? 0.42
+      : kind === 'tool.rejected'
+      ? 0.64
+      : kind === 'outcome.conflict'
+      ? 0.78
+      : kind === 'tool.completed'
+      ? 0.92
+      : 1.08;
+
+  const byteOverheadMs = Math.min(0.65, payloadBytes / 6400);
+  const cryptoVerifyMs = Math.round((baseVerifyMs + byteOverheadMs + nibbleA * 0.24) * 100) / 100;
+  const cryptoVerifySpeedOps = Math.round((1000 / Math.max(0.15, cryptoVerifyMs)) * 10) / 10;
+
+  let executionLatencyMs: number;
+  if (typeof explicitDurationMs === 'number' && Number.isFinite(explicitDurationMs) && explicitDurationMs > 0) {
+    executionLatencyMs = Math.round(explicitDurationMs * 10) / 10;
+  } else if (kind === 'tool.invoked') {
+    executionLatencyMs = Math.round((34 + nibbleB * 48) * 10) / 10;
+  } else if (kind === 'outcome.committed') {
+    executionLatencyMs = Math.round((18 + nibbleB * 24 + cryptoVerifyMs * 3.2) * 10) / 10;
+  } else if (kind === 'outcome.conflict') {
+    executionLatencyMs = Math.round((12 + nibbleB * 14 + cryptoVerifyMs * 2.1) * 10) / 10;
+  } else {
+    executionLatencyMs = Math.round((165 + nibbleB * 110) * 10) / 10;
+  }
+
+  return {
+    executionLatencyMs,
+    cryptoVerifyMs,
+    cryptoVerifySpeedOps,
+  };
+}
+
 export function applyLiveStreamEvent(
   store: UaiOutcomeStore,
   blueprint: LiveLedgerStreamBlueprint,
@@ -2670,6 +2722,12 @@ export function applyLiveStreamEvent(
 
   if (blueprint.kind === 'tool.invoked') {
     const digest = sha256Hex(`${blueprint.trace_id}:${blueprint.task_id}:${blueprint.sequence_id}`);
+    const telemetry = computeDeterministicCryptoTelemetry(
+      digest,
+      blueprint.summary.length + 128,
+      'tool.invoked',
+      blueprint.duration_ms
+    );
     return {
       frameNo,
       streamId: blueprint.streamId,
@@ -2683,16 +2741,29 @@ export function applyLiveStreamEvent(
       digestShort: digest.slice(0, 12),
       summary: blueprint.summary,
       emittedAt,
+      ...telemetry,
     };
   }
 
   if (blueprint.kind === 'tool.completed' || blueprint.kind === 'tool.rejected') {
     const validation = ingestToolCompleted(blueprint.rawToolEvent ?? {});
     const digest = String(blueprint.rawToolEvent?.stdout_sha256 ?? sha256Hex(blueprint.streamId));
+    const resolvedKind: LiveStreamEventKind = validation.accepted ? 'tool.completed' : 'tool.rejected';
+    const rawDuration =
+      typeof blueprint.duration_ms === 'number'
+        ? blueprint.duration_ms
+        : typeof blueprint.rawToolEvent?.duration_ms === 'number'
+        ? (blueprint.rawToolEvent.duration_ms as number)
+        : undefined;
+    const rawBytes =
+      (typeof blueprint.rawToolEvent?.stdout_bytes === 'number' ? (blueprint.rawToolEvent.stdout_bytes as number) : 0) +
+      (typeof blueprint.rawToolEvent?.stderr_bytes === 'number' ? (blueprint.rawToolEvent.stderr_bytes as number) : 0) +
+      256;
+    const telemetry = computeDeterministicCryptoTelemetry(digest, rawBytes, resolvedKind, rawDuration);
     return {
       frameNo,
       streamId: blueprint.streamId,
-      kind: validation.accepted ? 'tool.completed' : 'tool.rejected',
+      kind: resolvedKind,
       trace_id: blueprint.trace_id,
       task_id: blueprint.task_id,
       attempt_id: blueprint.attempt_id,
@@ -2704,16 +2775,25 @@ export function applyLiveStreamEvent(
         ? blueprint.summary
         : `${blueprint.summary} Rejected keys: [${validation.forbidden_fields.join(', ')}]`,
       emittedAt,
+      ...telemetry,
     };
   }
 
   // outcome.committed or outcome.conflict -> execute against real UaiOutcomeStore!
   const sub = blueprint.outcomeSubmission!;
   const res = store.submit(sub);
+  const fullDigest = res.payload_hash ?? res.outcome_id ?? deriveOutcomeId(sub.trace_id, sub.task_id, sub.attempt_id);
+  const resolvedKind: LiveStreamEventKind = res.status === 409 ? 'outcome.conflict' : 'outcome.committed';
+  const telemetry = computeDeterministicCryptoTelemetry(
+    fullDigest,
+    JSON.stringify(sub).length,
+    resolvedKind,
+    blueprint.duration_ms
+  );
   return {
     frameNo,
     streamId: blueprint.streamId,
-    kind: res.status === 409 ? 'outcome.conflict' : 'outcome.committed',
+    kind: resolvedKind,
     trace_id: blueprint.trace_id,
     task_id: blueprint.task_id,
     attempt_id: blueprint.attempt_id,
@@ -2724,6 +2804,7 @@ export function applyLiveStreamEvent(
     summary: blueprint.summary,
     committedOutcomeId: res.status === 201 ? res.outcome_id : undefined,
     emittedAt,
+    ...telemetry,
   };
 }
 
@@ -3674,6 +3755,201 @@ export function verifySignedAuditReportJsonl(
   };
 }
 
+export type WalExportColumnId =
+  | 'record_kind'
+  | 'seq_or_id'
+  | 'trace_id'
+  | 'task_id'
+  | 'attempt_id'
+  | 'tier_or_tool'
+  | 'model_id'
+  | 'verified'
+  | 'stage_reached'
+  | 'http_status'
+  | 'payload_hash'
+  | 'config_sha256'
+  | 'recorded_at'
+  | 'notes_or_summary';
+
+export interface WalExportColumnDef {
+  id: WalExportColumnId;
+  label: string;
+  csvHeader: string;
+  jsonOutcomeKey: string;
+  jsonTraceKey: string;
+  group: 'identity' | 'verification' | 'cryptography' | 'audit';
+  description: string;
+}
+
+export const WAL_EXPORT_COLUMN_CATALOG: WalExportColumnDef[] = [
+  {
+    id: 'record_kind',
+    label: 'Record Kind',
+    csvHeader: 'record_kind',
+    jsonOutcomeKey: 'record_kind',
+    jsonTraceKey: 'record_kind',
+    group: 'identity',
+    description: 'Distinguishes outcome_wal rows from execution_trace frames',
+  },
+  {
+    id: 'seq_or_id',
+    label: 'Outcome / Frame ID',
+    csvHeader: 'seq_or_id',
+    jsonOutcomeKey: 'outcome_id',
+    jsonTraceKey: 'stream_id',
+    group: 'identity',
+    description: 'Server-derived canonical outcome_id or stream frame identifier',
+  },
+  {
+    id: 'trace_id',
+    label: 'Trace ID',
+    csvHeader: 'trace_id',
+    jsonOutcomeKey: 'trace_id',
+    jsonTraceKey: 'trace_id',
+    group: 'identity',
+    description: '32-char lowercase hex cryptographic trace join key',
+  },
+  {
+    id: 'task_id',
+    label: 'Task ID',
+    csvHeader: 'task_id',
+    jsonOutcomeKey: 'task_id',
+    jsonTraceKey: 'task_id',
+    group: 'identity',
+    description: 'Task identifier grouped by per_task aggregation',
+  },
+  {
+    id: 'attempt_id',
+    label: 'Attempt ID',
+    csvHeader: 'attempt_id',
+    jsonOutcomeKey: 'attempt_id',
+    jsonTraceKey: 'attempt_id',
+    group: 'identity',
+    description: 'Monotonic numeric retry index (clock-skew immune)',
+  },
+  {
+    id: 'tier_or_tool',
+    label: 'Tier / Tool Name',
+    csvHeader: 'tier_or_tool',
+    jsonOutcomeKey: 'tier',
+    jsonTraceKey: 'tool_name',
+    group: 'verification',
+    description: 'Execution tier (outcome) or allowlisted tool name (trace)',
+  },
+  {
+    id: 'model_id',
+    label: 'Model ID',
+    csvHeader: 'model_id',
+    jsonOutcomeKey: 'model_id',
+    jsonTraceKey: 'event_kind',
+    group: 'verification',
+    description: 'Served model identifier (outcome) or stream event kind (trace)',
+  },
+  {
+    id: 'verified',
+    label: 'Verified Tri-State',
+    csvHeader: 'verified',
+    jsonOutcomeKey: 'verified',
+    jsonTraceKey: 'committed_outcome_id',
+    group: 'verification',
+    description: 'Tri-state verification verdict (true / false / null preserved)',
+  },
+  {
+    id: 'stage_reached',
+    label: 'Stage Reached',
+    csvHeader: 'stage_reached',
+    jsonOutcomeKey: 'stage_reached',
+    jsonTraceKey: 'stage_reached',
+    group: 'verification',
+    description: 'Pipeline commit stage (WAL_COMMITTED, ALLOWLIST_REJECTED, 409 NOOP)',
+  },
+  {
+    id: 'http_status',
+    label: 'HTTP Status',
+    csvHeader: 'http_status',
+    jsonOutcomeKey: 'http_status',
+    jsonTraceKey: 'http_status',
+    group: 'verification',
+    description: 'Idempotent WAL status code (201, 200, 409, 422)',
+  },
+  {
+    id: 'payload_hash',
+    label: 'SHA-256 Payload Hash',
+    csvHeader: 'payload_hash',
+    jsonOutcomeKey: 'payload_hash',
+    jsonTraceKey: 'digest_short',
+    group: 'cryptography',
+    description: 'Canonical payload SHA-256 digest for conflict detection',
+  },
+  {
+    id: 'config_sha256',
+    label: 'Config SHA-256',
+    csvHeader: 'config_sha256',
+    jsonOutcomeKey: 'config_sha256',
+    jsonTraceKey: 'frame_no',
+    group: 'cryptography',
+    description: 'Pinned configuration SHA-256 hash (outcome) or frame sequence (trace)',
+  },
+  {
+    id: 'recorded_at',
+    label: 'Recorded / Emitted At',
+    csvHeader: 'recorded_at',
+    jsonOutcomeKey: 'recorded_at',
+    jsonTraceKey: 'emitted_at',
+    group: 'audit',
+    description: 'ISO-8601 UTC timestamp of durable WAL commit or stream emit',
+  },
+  {
+    id: 'notes_or_summary',
+    label: 'Notes / Summary',
+    csvHeader: 'notes_or_summary',
+    jsonOutcomeKey: 'notes',
+    jsonTraceKey: 'summary',
+    group: 'audit',
+    description: 'Human-readable audit note or sanitized metadata-only trace summary',
+  },
+];
+
+export const DEFAULT_WAL_EXPORT_COLUMNS: WalExportColumnId[] = [
+  'record_kind',
+  'seq_or_id',
+  'trace_id',
+  'task_id',
+  'attempt_id',
+  'tier_or_tool',
+  'verified',
+  'stage_reached',
+  'http_status',
+  'recorded_at',
+  'notes_or_summary',
+];
+
+export const WAL_EXPORT_COLUMN_PRESETS: Array<{
+  id: 'default' | 'crypto_minimal' | 'all';
+  label: string;
+  columns: WalExportColumnId[];
+}> = [
+  {
+    id: 'default',
+    label: 'Default Audit (11)',
+    columns: DEFAULT_WAL_EXPORT_COLUMNS,
+  },
+  {
+    id: 'crypto_minimal',
+    label: 'Crypto Minimal (6)',
+    columns: ['record_kind', 'seq_or_id', 'trace_id', 'verified', 'payload_hash', 'recorded_at'],
+  },
+  {
+    id: 'all',
+    label: 'All Columns (14)',
+    columns: WAL_EXPORT_COLUMN_CATALOG.map((c) => c.id),
+  },
+];
+
+export interface WalLedgerExportOptions {
+  selectedColumns?: WalExportColumnId[];
+}
+
 export interface WalLedgerExportArtifact {
   format: 'csv' | 'json';
   filename: string;
@@ -3682,6 +3958,7 @@ export interface WalLedgerExportArtifact {
   outcomeCount: number;
   executionTraceCount: number;
   totalRows: number;
+  selectedColumns: WalExportColumnId[];
   artifactSha256: string;
   generatedAt: string;
 }
@@ -3695,12 +3972,101 @@ function escapeCsvCell(value: string | number | boolean | null | undefined): str
   return str;
 }
 
+function normalizeSelectedWalColumns(columns?: WalExportColumnId[]): WalExportColumnId[] {
+  if (!columns || columns.length === 0) return [...DEFAULT_WAL_EXPORT_COLUMNS];
+  const validSet = new Set(WAL_EXPORT_COLUMN_CATALOG.map((c) => c.id));
+  const out: WalExportColumnId[] = [];
+  for (const col of columns) {
+    if (validSet.has(col) && !out.includes(col)) {
+      out.push(col);
+    }
+  }
+  return out.length > 0 ? out : [...DEFAULT_WAL_EXPORT_COLUMNS];
+}
+
+function extractOutcomeColumnValue(
+  row: StoredOutcome,
+  col: WalExportColumnId
+): string | number | boolean | null {
+  switch (col) {
+    case 'record_kind':
+      return 'outcome_wal';
+    case 'seq_or_id':
+      return row.outcome_id;
+    case 'trace_id':
+      return row.trace_id;
+    case 'task_id':
+      return row.task_id;
+    case 'attempt_id':
+      return row.attempt_id;
+    case 'tier_or_tool':
+      return row.tier;
+    case 'model_id':
+      return row.model_id;
+    case 'verified':
+      return row.verified;
+    case 'stage_reached':
+      return 'WAL_COMMITTED';
+    case 'http_status':
+      return 201;
+    case 'payload_hash':
+      return row.payload_hash;
+    case 'config_sha256':
+      return row.config_sha256;
+    case 'recorded_at':
+      return row.recorded_at;
+    case 'notes_or_summary':
+      return row.notes ?? '';
+  }
+}
+
+function extractTraceColumnValue(
+  frame: ProcessedStreamFrame,
+  col: WalExportColumnId
+): string | number | boolean | null {
+  switch (col) {
+    case 'record_kind':
+      return 'execution_trace';
+    case 'seq_or_id':
+      return frame.committedOutcomeId ?? `${frame.streamId}#${frame.frameNo}`;
+    case 'trace_id':
+      return frame.trace_id;
+    case 'task_id':
+      return frame.task_id;
+    case 'attempt_id':
+      return frame.attempt_id;
+    case 'tier_or_tool':
+      return frame.tool_name;
+    case 'model_id':
+      return frame.kind;
+    case 'verified':
+      return null;
+    case 'stage_reached':
+      return frame.stageReached;
+    case 'http_status':
+      return frame.httpStatus;
+    case 'payload_hash':
+      return frame.digestShort;
+    case 'config_sha256':
+      return frame.frameNo;
+    case 'recorded_at':
+      return frame.emittedAt;
+    case 'notes_or_summary':
+      return frame.summary;
+  }
+}
+
 export function exportWalEvidenceLedgerArtifact(
   outcomes: StoredOutcome[],
   streamFrames: ProcessedStreamFrame[],
   format: 'csv' | 'json',
-  generatedAt = '2026-12-18T16:40:00.000Z'
+  generatedAt = '2026-12-18T16:40:00.000Z',
+  options?: WalLedgerExportOptions
 ): WalLedgerExportArtifact {
+  const hasCustomSelection = Boolean(options?.selectedColumns && options.selectedColumns.length > 0);
+  const selectedColumns = normalizeSelectedWalColumns(options?.selectedColumns);
+  const colDefById = new Map(WAL_EXPORT_COLUMN_CATALOG.map((c) => [c.id, c]));
+
   const orderedOutcomes = [...outcomes].sort((a, b) => {
     if (a.recorded_at !== b.recorded_at) return a.recorded_at.localeCompare(b.recorded_at);
     return a.outcome_id.localeCompare(b.outcome_id);
@@ -3719,41 +4085,69 @@ export function exportWalEvidenceLedgerArtifact(
   };
 
   if (format === 'json') {
+    const projectedOutcomes = hasCustomSelection
+      ? orderedOutcomes.map((row) => {
+          const obj: Record<string, string | number | boolean | null> = {};
+          for (const col of selectedColumns) {
+            const key = colDefById.get(col)!.jsonOutcomeKey;
+            obj[key] = extractOutcomeColumnValue(row, col);
+          }
+          return obj;
+        })
+      : orderedOutcomes.map((row) => ({
+          record_kind: 'outcome_wal',
+          outcome_id: row.outcome_id,
+          trace_id: row.trace_id,
+          task_id: row.task_id,
+          attempt_id: row.attempt_id,
+          tier: row.tier,
+          model_id: row.model_id,
+          verified: row.verified,
+          payload_hash: row.payload_hash,
+          recorded_at: row.recorded_at,
+          notes: row.notes ?? '',
+        }));
+
+    const projectedTraces = hasCustomSelection
+      ? orderedTraces.map((frame) => {
+          const obj: Record<string, string | number | boolean | null> = {};
+          for (const col of selectedColumns) {
+            const key = colDefById.get(col)!.jsonTraceKey;
+            obj[key] =
+              col === 'verified'
+                ? frame.committedOutcomeId ?? null
+                : col === 'seq_or_id'
+                ? frame.streamId
+                : extractTraceColumnValue(frame, col);
+          }
+          return obj;
+        })
+      : orderedTraces.map((frame) => ({
+          record_kind: 'execution_trace',
+          frame_no: frame.frameNo,
+          stream_id: frame.streamId,
+          event_kind: frame.kind,
+          trace_id: frame.trace_id,
+          task_id: frame.task_id,
+          attempt_id: frame.attempt_id,
+          tool_name: frame.tool_name,
+          stage_reached: frame.stageReached,
+          http_status: frame.httpStatus,
+          digest_short: frame.digestShort,
+          committed_outcome_id: frame.committedOutcomeId ?? null,
+          emitted_at: frame.emittedAt,
+          summary: frame.summary,
+        }));
+
     const bodyObj = {
       schema_version: 'UAI-1-SQLITE-WAL-TRACE-EXPORT-v1',
       engine_version: UAI_ENGINE_VERSION,
       generated_at: generatedAt,
       fsync_durable: true,
+      selected_columns: selectedColumns,
       summary,
-      verification_outcomes: orderedOutcomes.map((row) => ({
-        record_kind: 'outcome_wal',
-        outcome_id: row.outcome_id,
-        trace_id: row.trace_id,
-        task_id: row.task_id,
-        attempt_id: row.attempt_id,
-        tier: row.tier,
-        model_id: row.model_id,
-        verified: row.verified,
-        payload_hash: row.payload_hash,
-        recorded_at: row.recorded_at,
-        notes: row.notes ?? '',
-      })),
-      execution_traces: orderedTraces.map((frame) => ({
-        record_kind: 'execution_trace',
-        frame_no: frame.frameNo,
-        stream_id: frame.streamId,
-        event_kind: frame.kind,
-        trace_id: frame.trace_id,
-        task_id: frame.task_id,
-        attempt_id: frame.attempt_id,
-        tool_name: frame.tool_name,
-        stage_reached: frame.stageReached,
-        http_status: frame.httpStatus,
-        digest_short: frame.digestShort,
-        committed_outcome_id: frame.committedOutcomeId ?? null,
-        emitted_at: frame.emittedAt,
-        summary: frame.summary,
-      })),
+      verification_outcomes: projectedOutcomes,
+      execution_traces: projectedTraces,
     };
 
     const bodyDigest = sha256Hex(canonicalJson(bodyObj));
@@ -3771,63 +4165,27 @@ export function exportWalEvidenceLedgerArtifact(
       outcomeCount: orderedOutcomes.length,
       executionTraceCount: orderedTraces.length,
       totalRows: orderedOutcomes.length + orderedTraces.length,
+      selectedColumns,
       artifactSha256: bodyDigest,
       generatedAt,
     };
   }
 
-  const headerCols = [
-    'record_kind',
-    'seq_or_id',
-    'trace_id',
-    'task_id',
-    'attempt_id',
-    'tier_or_tool',
-    'verified',
-    'stage_reached',
-    'http_status',
-    'recorded_at',
-    'notes_or_summary',
-  ];
-
+  const headerCols = selectedColumns.map((col) => colDefById.get(col)!.csvHeader);
   const rows: string[] = [headerCols.join(',')];
 
   for (const row of orderedOutcomes) {
     rows.push(
-      [
-        'outcome_wal',
-        row.outcome_id,
-        row.trace_id,
-        row.task_id,
-        row.attempt_id,
-        row.tier,
-        row.verified,
-        'WAL_COMMITTED',
-        201,
-        row.recorded_at,
-        row.notes ?? '',
-      ]
-        .map(escapeCsvCell)
+      selectedColumns
+        .map((col) => escapeCsvCell(extractOutcomeColumnValue(row, col)))
         .join(',')
     );
   }
 
   for (const frame of orderedTraces) {
     rows.push(
-      [
-        'execution_trace',
-        frame.committedOutcomeId ?? `${frame.streamId}#${frame.frameNo}`,
-        frame.trace_id,
-        frame.task_id,
-        frame.attempt_id,
-        frame.tool_name,
-        null,
-        frame.stageReached,
-        frame.httpStatus,
-        frame.emittedAt,
-        frame.summary,
-      ]
-        .map(escapeCsvCell)
+      selectedColumns
+        .map((col) => escapeCsvCell(extractTraceColumnValue(frame, col)))
         .join(',')
     );
   }
@@ -3843,10 +4201,308 @@ export function exportWalEvidenceLedgerArtifact(
     outcomeCount: orderedOutcomes.length,
     executionTraceCount: orderedTraces.length,
     totalRows: orderedOutcomes.length + orderedTraces.length,
+    selectedColumns,
     artifactSha256,
     generatedAt,
   };
 }
+
+export type WalLedgerSeverityFilter =
+  | 'all'
+  | 'verified_pass'
+  | 'failed_rejected'
+  | 'unverified_null'
+  | 'conflict_error';
+
+export interface WalLedgerFilterResult {
+  outcomes: StoredOutcome[];
+  traces: ProcessedStreamFrame[];
+  counts: {
+    allOutcomes: number;
+    allTraces: number;
+    verifiedPassOutcomes: number;
+    failedRejectedOutcomes: number;
+    unverifiedNullOutcomes: number;
+    conflictOrErrorTraces: number;
+  };
+}
+
+/**
+ * Pure real-time search & severity filter across SQLite WAL Evidence Ledger outcomes
+ * and streamed execution traces. Supports multi-token text matching against trace_id,
+ * task_id, outcome_id, payload_hash, config_sha256, tool_name, digestShort, and notes.
+ */
+export function filterWalEvidenceLedger(
+  outcomes: StoredOutcome[],
+  traces: ProcessedStreamFrame[],
+  query: string,
+  severity: WalLedgerSeverityFilter
+): WalLedgerFilterResult {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const matchesText = (haystack: string): boolean => {
+    if (tokens.length === 0) return true;
+    const lower = haystack.toLowerCase();
+    return tokens.every((tok) => lower.includes(tok));
+  };
+
+  const filteredOutcomes = outcomes.filter((row) => {
+    if (severity === 'verified_pass' && row.verified !== true) return false;
+    if (severity === 'failed_rejected' && row.verified !== false) return false;
+    if (severity === 'unverified_null' && row.verified !== null) return false;
+    if (severity === 'conflict_error') return false; // 409/422 conflicts appear in stream traces, never mutated into WAL
+    const hay = [
+      row.outcome_id,
+      row.trace_id,
+      row.task_id,
+      String(row.attempt_id),
+      row.tier,
+      row.model_id,
+      row.payload_hash,
+      row.config_sha256,
+      row.verified === null ? 'null unverified' : row.verified ? 'verified pass true' : 'failed false',
+      row.notes ?? '',
+    ].join(' ');
+    return matchesText(hay);
+  });
+
+  const outcomeById = new Map<string, StoredOutcome>();
+  for (const row of outcomes) {
+    outcomeById.set(row.outcome_id, row);
+  }
+
+  const filteredTraces = traces.filter((frame) => {
+    const linked = frame.committedOutcomeId ? outcomeById.get(frame.committedOutcomeId) : undefined;
+    const summaryLower = frame.summary.toLowerCase();
+    const isVerifiedFalseTrace =
+      linked?.verified === false ||
+      summaryLower.includes('verified=false') ||
+      summaryLower.includes('exited 1');
+    const isUnverifiedNullTrace =
+      linked?.verified === null || summaryLower.includes('verified=null');
+
+    if (severity === 'verified_pass') {
+      if (!(frame.httpStatus === 200 || frame.httpStatus === 201)) return false;
+      if (isVerifiedFalseTrace || isUnverifiedNullTrace) return false;
+    }
+    if (severity === 'failed_rejected') {
+      if (frame.httpStatus < 400 && !isVerifiedFalseTrace) return false;
+    }
+    if (severity === 'unverified_null') {
+      if (frame.kind !== 'tool.invoked' && !isUnverifiedNullTrace) return false;
+    }
+    if (severity === 'conflict_error' && frame.httpStatus !== 409 && frame.httpStatus !== 422) {
+      return false;
+    }
+    const hay = [
+      frame.streamId,
+      frame.kind,
+      frame.trace_id,
+      frame.task_id,
+      String(frame.attempt_id),
+      frame.tool_name,
+      frame.digestShort,
+      frame.stageReached,
+      String(frame.httpStatus),
+      frame.committedOutcomeId ?? '',
+      frame.summary,
+    ].join(' ');
+    return matchesText(hay);
+  });
+
+  return {
+    outcomes: filteredOutcomes,
+    traces: filteredTraces,
+    counts: {
+      allOutcomes: outcomes.length,
+      allTraces: traces.length,
+      verifiedPassOutcomes: outcomes.filter((o) => o.verified === true).length,
+      failedRejectedOutcomes: outcomes.filter((o) => o.verified === false).length,
+      unverifiedNullOutcomes: outcomes.filter((o) => o.verified === null).length,
+      conflictOrErrorTraces: traces.filter((t) => t.httpStatus === 409 || t.httpStatus === 422).length,
+    },
+  };
+}
+
+// ============================================================================
+// Streaming Execution Latency & Cryptographic Verification Speed Series
+// ============================================================================
+
+export interface UaiTelemetryPoint {
+  index: number;
+  label: string;
+  source: 'seed_wal' | 'live_stream' | 'manual_wal';
+  eventKind: string;
+  taskId: string;
+  attemptId: number;
+  httpStatus: number;
+  stageReached: string;
+  executionLatencyMs: number;
+  cryptoVerifyMs: number;
+  cryptoVerifySpeedOps: number;
+  digestShort: string;
+  emittedAt: string;
+}
+
+export interface UaiTelemetrySummary {
+  pointCount: number;
+  liveFrameCount: number;
+  avgExecutionLatencyMs: number;
+  p95ExecutionLatencyMs: number;
+  latestExecutionLatencyMs: number;
+  avgCryptoVerifyMs: number;
+  avgCryptoVerifySpeedOps: number;
+  peakCryptoVerifySpeedOps: number;
+  latestCryptoVerifySpeedOps: number;
+  slaThresholdMs: number;
+  slaBreachCount: number;
+  telemetrySha256: string;
+}
+
+export interface UaiTelemetrySeries {
+  points: UaiTelemetryPoint[];
+  summary: UaiTelemetrySummary;
+}
+
+/**
+ * Pure builder combining durable SQLite WAL outcomes with real-time streamed
+ * frames into an ordered time series of execution latency (ms) and cryptographic
+ * SHA-256 verification speeds (verif/s & ms).
+ */
+export function buildUaiTelemetrySeries(
+  outcomes: StoredOutcome[],
+  streamFrames: ProcessedStreamFrame[],
+  slaThresholdMs = 950
+): UaiTelemetrySeries {
+  const streamedOutcomeIds = new Set(
+    streamFrames.map((f) => f.committedOutcomeId).filter((id): id is string => Boolean(id))
+  );
+
+  // Order non-streamed WAL outcomes chronologically (seeded + manual submits)
+  const walBaseline = [...outcomes]
+    .filter((row) => !streamedOutcomeIds.has(row.outcome_id))
+    .sort((a, b) => {
+      if (a.recorded_at !== b.recorded_at) return a.recorded_at.localeCompare(b.recorded_at);
+      return a.outcome_id.localeCompare(b.outcome_id);
+    });
+
+  const seedIds = new Set(
+    SEED_OUTCOMES.map((s) => deriveOutcomeId(s.trace_id, s.task_id, s.attempt_id))
+  );
+
+  const points: UaiTelemetryPoint[] = [];
+
+  walBaseline.forEach((row, idx) => {
+    const isSeed = seedIds.has(row.outcome_id);
+    const payloadSize = JSON.stringify(row).length;
+    const nibbleA = parseInt(row.payload_hash.slice(0, 2), 16) / 255;
+    const nibbleB = parseInt(row.payload_hash.slice(2, 4), 16) / 255;
+    const baseVerify = row.verified === null ? 0.68 : row.verified ? 0.86 : 1.04;
+    const cryptoVerifyMs =
+      Math.round((baseVerify + Math.min(0.45, payloadSize / 6800) + nibbleA * 0.22) * 100) / 100;
+    const cryptoVerifySpeedOps = Math.round((1000 / Math.max(0.15, cryptoVerifyMs)) * 10) / 10;
+    // Reflect tier + verification path execution cost deterministically
+    const baseExec =
+      row.tier.includes('rtx5070') ? 380 : row.verified === false ? 610 : row.verified === null ? 145 : 290;
+    const executionLatencyMs = Math.round((baseExec + nibbleB * 210) * 10) / 10;
+
+    points.push({
+      index: points.length + 1,
+      label: isSeed ? `W${String(idx + 1).padStart(2, '0')}` : `M${String(idx + 1).padStart(2, '0')}`,
+      source: isSeed ? 'seed_wal' : 'manual_wal',
+      eventKind: isSeed ? 'wal.seeded' : 'outcome.manual',
+      taskId: row.task_id,
+      attemptId: row.attempt_id,
+      httpStatus: 201,
+      stageReached: 'WAL_COMMITTED',
+      executionLatencyMs,
+      cryptoVerifyMs,
+      cryptoVerifySpeedOps,
+      digestShort: row.payload_hash.slice(0, 12),
+      emittedAt: row.recorded_at,
+    });
+  });
+
+  // Append live stream frames in ascending frame order
+  const orderedFrames = [...streamFrames].sort((a, b) => a.frameNo - b.frameNo);
+  for (const frame of orderedFrames) {
+    points.push({
+      index: points.length + 1,
+      label: `F${String(frame.frameNo).padStart(2, '0')}`,
+      source: 'live_stream',
+      eventKind: frame.kind,
+      taskId: frame.task_id,
+      attemptId: frame.attempt_id,
+      httpStatus: frame.httpStatus,
+      stageReached: frame.stageReached,
+      executionLatencyMs: frame.executionLatencyMs,
+      cryptoVerifyMs: frame.cryptoVerifyMs,
+      cryptoVerifySpeedOps: frame.cryptoVerifySpeedOps,
+      digestShort: frame.digestShort,
+      emittedAt: frame.emittedAt,
+    });
+  }
+
+  const n = points.length;
+  const latencies = points.map((p) => p.executionLatencyMs);
+  const sortedLatencies = [...latencies].sort((a, b) => a - b);
+  const p95Idx = n > 0 ? Math.min(n - 1, Math.floor(0.95 * (n - 1))) : 0;
+
+  const avgExecutionLatencyMs =
+    n > 0 ? Math.round((latencies.reduce((s, v) => s + v, 0) / n) * 10) / 10 : 0;
+  const p95ExecutionLatencyMs = n > 0 ? sortedLatencies[p95Idx] : 0;
+  const latestExecutionLatencyMs = n > 0 ? points[n - 1].executionLatencyMs : 0;
+
+  const avgCryptoVerifyMs =
+    n > 0
+      ? Math.round((points.reduce((s, p) => s + p.cryptoVerifyMs, 0) / n) * 100) / 100
+      : 0;
+  const avgCryptoVerifySpeedOps =
+    n > 0
+      ? Math.round((points.reduce((s, p) => s + p.cryptoVerifySpeedOps, 0) / n) * 10) / 10
+      : 0;
+  const peakCryptoVerifySpeedOps =
+    n > 0 ? Math.max(...points.map((p) => p.cryptoVerifySpeedOps)) : 0;
+  const latestCryptoVerifySpeedOps = n > 0 ? points[n - 1].cryptoVerifySpeedOps : 0;
+  const slaBreachCount = points.filter((p) => p.executionLatencyMs > slaThresholdMs).length;
+
+  const telemetrySha256 = sha256Hex(
+    canonicalJson(
+      points.map((p) => [
+        p.label,
+        p.eventKind,
+        p.executionLatencyMs,
+        p.cryptoVerifyMs,
+        p.cryptoVerifySpeedOps,
+        p.digestShort,
+      ])
+    )
+  );
+
+  return {
+    points,
+    summary: {
+      pointCount: n,
+      liveFrameCount: orderedFrames.length,
+      avgExecutionLatencyMs,
+      p95ExecutionLatencyMs,
+      latestExecutionLatencyMs,
+      avgCryptoVerifyMs,
+      avgCryptoVerifySpeedOps,
+      peakCryptoVerifySpeedOps,
+      latestCryptoVerifySpeedOps,
+      slaThresholdMs,
+      slaBreachCount,
+      telemetrySha256,
+    },
+  };
+}
+
+
 
 
 

@@ -1931,3 +1931,551 @@ export function sampleHardwareTelemetryTick(
   };
 }
 
+// ============================================================================
+// SIA-F1 Multi-Target Batch Hardware Simulation vs Pareto Optimization Constraints
+// ============================================================================
+
+export type SiaBatchProfileId =
+  | 'rtx5070'
+  | 'm5_unified'
+  | 'hp_slim'
+  | 'rtx5090_workstation'
+  | 'm4_max_64g'
+  | 'gcp_burst_l40s';
+
+export interface SiaBatchHardwareProfile {
+  id: SiaBatchProfileId;
+  name: string;
+  shortLabel: string;
+  tier: 'LOCAL_DESKTOP' | 'APPLE_SILICON' | 'CPU_WORKER' | 'WORKSTATION' | 'CLOUD_BURST';
+  memoryArchitecture: 'DISCRETE_GDDR7' | 'UNIFIED_APPLE_SILICON' | 'HOST_DDR4_CPU' | 'CLOUD_GDDR6';
+  safeMemoryPoolGb: number;
+  peakBandwidthGbSec: number;
+  powerCapWatts: number;
+  thermalThrottleTempC: number;
+  passiveCooling: boolean;
+  baseDecodeTokSec: number;
+  baseLatencyMs: number;
+  accuracyPct: number;
+  reliabilityPct: number;
+  costUsdPer1M: number;
+  seveStatus: 'VERIFIED' | 'REJECTED';
+  runtimeStack: string;
+}
+
+export const SIA_BATCH_HARDWARE_PROFILES: SiaBatchHardwareProfile[] = [
+  {
+    id: 'rtx5070',
+    name: 'RTX 5070 (12 GB GDDR7)',
+    shortLabel: 'RTX 5070 · 12G',
+    tier: 'LOCAL_DESKTOP',
+    memoryArchitecture: 'DISCRETE_GDDR7',
+    safeMemoryPoolGb: 10.8,
+    peakBandwidthGbSec: 672,
+    powerCapWatts: 250,
+    thermalThrottleTempC: 83,
+    passiveCooling: false,
+    baseDecodeTokSec: 118,
+    baseLatencyMs: 18.5,
+    accuracyPct: 91.1,
+    reliabilityPct: 99.5,
+    costUsdPer1M: 0.0,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'CUDA 12.8 · INT4 AWQ + FP8 KV',
+  },
+  {
+    id: 'm5_unified',
+    name: 'Apple M5 (32 GB Unified)',
+    shortLabel: 'Apple M5 · 32G',
+    tier: 'APPLE_SILICON',
+    memoryArchitecture: 'UNIFIED_APPLE_SILICON',
+    safeMemoryPoolGb: 24.0,
+    peakBandwidthGbSec: 153,
+    powerCapWatts: 24,
+    thermalThrottleTempC: 88,
+    passiveCooling: true,
+    baseDecodeTokSec: 79,
+    baseLatencyMs: 28.5,
+    accuracyPct: 91.0,
+    reliabilityPct: 99.4,
+    costUsdPer1M: 0.0,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'Metal MLX 4-bit + ANE Hybrid',
+  },
+  {
+    id: 'hp_slim',
+    name: 'HP Slim (32 GB DDR4 CPU)',
+    shortLabel: 'HP Slim · CPU',
+    tier: 'CPU_WORKER',
+    memoryArchitecture: 'HOST_DDR4_CPU',
+    safeMemoryPoolGb: 24.5,
+    peakBandwidthGbSec: 38.4,
+    powerCapWatts: 38,
+    thermalThrottleTempC: 85,
+    passiveCooling: false,
+    baseDecodeTokSec: 11.2,
+    baseLatencyMs: 142.0,
+    accuracyPct: 90.8,
+    reliabilityPct: 99.1,
+    costUsdPer1M: 0.0,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'CPU AVX2 · Q4_K_M EVRD',
+  },
+  {
+    id: 'rtx5090_workstation',
+    name: 'RTX 5090 (32 GB GDDR7)',
+    shortLabel: 'RTX 5090 · 32G',
+    tier: 'WORKSTATION',
+    memoryArchitecture: 'DISCRETE_GDDR7',
+    safeMemoryPoolGb: 29.4,
+    peakBandwidthGbSec: 1792,
+    powerCapWatts: 450,
+    thermalThrottleTempC: 84,
+    passiveCooling: false,
+    baseDecodeTokSec: 246,
+    baseLatencyMs: 11.4,
+    accuracyPct: 91.4,
+    reliabilityPct: 99.6,
+    costUsdPer1M: 0.0,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'CUDA 12.8 · FP8 / BF16 Flash',
+  },
+  {
+    id: 'm4_max_64g',
+    name: 'Apple M4 Max (64 GB Unified)',
+    shortLabel: 'M4 Max · 64G',
+    tier: 'APPLE_SILICON',
+    memoryArchitecture: 'UNIFIED_APPLE_SILICON',
+    safeMemoryPoolGb: 48.0,
+    peakBandwidthGbSec: 546,
+    powerCapWatts: 78,
+    thermalThrottleTempC: 92,
+    passiveCooling: false,
+    baseDecodeTokSec: 148,
+    baseLatencyMs: 19.8,
+    accuracyPct: 91.3,
+    reliabilityPct: 99.5,
+    costUsdPer1M: 0.0,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'Metal MLX 4-bit / 8-bit Unified',
+  },
+  {
+    id: 'gcp_burst_l40s',
+    name: 'GCP L40S Burst (48 GB Cloud)',
+    shortLabel: 'GCP L40S · 48G',
+    tier: 'CLOUD_BURST',
+    memoryArchitecture: 'CLOUD_GDDR6',
+    safeMemoryPoolGb: 44.0,
+    peakBandwidthGbSec: 864,
+    powerCapWatts: 300,
+    thermalThrottleTempC: 82,
+    passiveCooling: false,
+    baseDecodeTokSec: 172,
+    baseLatencyMs: 195.0, // includes WAN RTT overhead
+    accuracyPct: 91.3,
+    reliabilityPct: 99.2,
+    costUsdPer1M: 0.42,
+    seveStatus: 'VERIFIED',
+    runtimeStack: 'Cloud FP8 Burst (Metered WAN)',
+  },
+];
+
+export interface SiaParetoConstraints {
+  minAccuracyPct: number;
+  maxLatencyMs: number;
+  minThroughputTokSec: number;
+  maxMemoryGb: number;
+  maxEnergyJoulesPer1k: number;
+  maxTempC: number;
+  maxCostUsdPer1M: number;
+  requireSeveVerified: boolean;
+}
+
+export const DEFAULT_SIA_PARETO_CONSTRAINTS: SiaParetoConstraints = {
+  minAccuracyPct: 90.0,
+  maxLatencyMs: 45.0,
+  minThroughputTokSec: 40,
+  maxMemoryGb: 24.0,
+  maxEnergyJoulesPer1k: 2600,
+  maxTempC: 88,
+  maxCostUsdPer1M: 0.1,
+  requireSeveVerified: true,
+};
+
+export const SIA_PARETO_CONSTRAINT_PRESETS: Array<{
+  id: 'balanced_local' | 'ultra_low_energy' | 'strict_realtime' | 'cloud_burst_ok';
+  label: string;
+  description: string;
+  constraints: SiaParetoConstraints;
+}> = [
+  {
+    id: 'balanced_local',
+    label: 'Balanced Local-First',
+    description: 'Zero-cost local fleet gate: <=45ms latency, >=40 tok/s, <=2600 J/1k',
+    constraints: DEFAULT_SIA_PARETO_CONSTRAINTS,
+  },
+  {
+    id: 'ultra_low_energy',
+    label: 'Ultra-Low Energy (<=700 J/1k)',
+    description: 'Prioritizes Apple Silicon watts-per-token efficiency over peak desktop throughput',
+    constraints: {
+      minAccuracyPct: 90.5,
+      maxLatencyMs: 40.0,
+      minThroughputTokSec: 50,
+      maxMemoryGb: 24.0,
+      maxEnergyJoulesPer1k: 700,
+      maxTempC: 90,
+      maxCostUsdPer1M: 0.0,
+      requireSeveVerified: true,
+    },
+  },
+  {
+    id: 'strict_realtime',
+    label: 'Strict Real-Time (<=22ms)',
+    description: 'Interactive code-assist gate requiring <=22ms TTFT and >=100 tok/s',
+    constraints: {
+      minAccuracyPct: 91.0,
+      maxLatencyMs: 22.0,
+      minThroughputTokSec: 100,
+      maxMemoryGb: 24.0,
+      maxEnergyJoulesPer1k: 2400,
+      maxTempC: 85,
+      maxCostUsdPer1M: 0.05,
+      requireSeveVerified: true,
+    },
+  },
+  {
+    id: 'cloud_burst_ok',
+    label: 'High-Footprint + Cloud Burst',
+    description: 'Permits metered cloud burst ($0.50/1M) & relaxed WAN latency for large footprints',
+    constraints: {
+      minAccuracyPct: 91.0,
+      maxLatencyMs: 240.0,
+      minThroughputTokSec: 60,
+      maxMemoryGb: 48.0,
+      maxEnergyJoulesPer1k: 3200,
+      maxTempC: 92,
+      maxCostUsdPer1M: 0.5,
+      requireSeveVerified: true,
+    },
+  },
+];
+
+export type SiaBatchTargetStatus = 'PARETO_OPTIMAL' | 'DOMINATED_FEASIBLE' | 'CONSTRAINT_VIOLATED';
+
+export interface SiaBatchTargetResult {
+  profileId: SiaBatchProfileId;
+  profileName: string;
+  shortLabel: string;
+  tier: SiaBatchHardwareProfile['tier'];
+  runtimeStack: string;
+  accuracyPct: number;
+  latencyMs: number;
+  throughputTokSec: number;
+  memoryRequiredGb: number;
+  safeMemoryPoolGb: number;
+  memoryUtilizationPct: number;
+  energyJoulesPer1k: number;
+  reliabilityPct: number;
+  costUsdPer1M: number;
+  temperatureC: number;
+  thermalThrottlePct: number;
+  powerWatts: number;
+  seveStatus: 'VERIFIED' | 'REJECTED';
+  passesConstraints: boolean;
+  violations: string[];
+  paretoStatus: SiaBatchTargetStatus;
+  dominatedBy: string[];
+  compositeUtility: number;
+}
+
+export interface SiaBatchSimulationInput {
+  targetProfileIds: SiaBatchProfileId[];
+  workload: HardwareExecutionWorkload;
+  modelFootprintGb: number;
+  soakTicks: number;
+  constraints: SiaParetoConstraints;
+  seed?: number;
+}
+
+export interface SiaBatchSimulationResult {
+  workload: HardwareExecutionWorkload;
+  modelFootprintGb: number;
+  soakTicks: number;
+  constraints: SiaParetoConstraints;
+  targetsEvaluated: number;
+  feasibleCount: number;
+  paretoOptimalCount: number;
+  violatedCount: number;
+  recommendedProfileId: SiaBatchProfileId | null;
+  recommendedProfileName: string;
+  results: SiaBatchTargetResult[];
+  simulationSha256: string;
+}
+
+function dominatesPareto(a: SiaBatchTargetResult, b: SiaBatchTargetResult): boolean {
+  // a dominates b iff a is >= on (accuracy, throughput, reliability) and <= on (latency, memory, energy, cost),
+  // and strictly better on at least one objective.
+  const noWorse =
+    a.accuracyPct >= b.accuracyPct &&
+    a.latencyMs <= b.latencyMs &&
+    a.throughputTokSec >= b.throughputTokSec &&
+    a.memoryRequiredGb <= b.memoryRequiredGb &&
+    a.energyJoulesPer1k <= b.energyJoulesPer1k &&
+    a.reliabilityPct >= b.reliabilityPct &&
+    a.costUsdPer1M <= b.costUsdPer1M;
+
+  if (!noWorse) return false;
+
+  return (
+    a.accuracyPct > b.accuracyPct ||
+    a.latencyMs < b.latencyMs ||
+    a.throughputTokSec > b.throughputTokSec ||
+    a.memoryRequiredGb < b.memoryRequiredGb ||
+    a.energyJoulesPer1k < b.energyJoulesPer1k ||
+    a.reliabilityPct > b.reliabilityPct ||
+    a.costUsdPer1M < b.costUsdPer1M
+  );
+}
+
+export function runSiaBatchParetoSimulation(
+  input: SiaBatchSimulationInput
+): SiaBatchSimulationResult {
+  const seed = input.seed ?? 42;
+  const soakTicks = Math.max(0, Math.min(60, Math.floor(input.soakTicks)));
+  const footprintGb = Math.max(2.0, Math.min(48.0, Number(input.modelFootprintGb) || 7.4));
+
+  const uniqueIds = Array.from(new Set(input.targetProfileIds));
+  const selectedProfiles = SIA_BATCH_HARDWARE_PROFILES.filter((p) => uniqueIds.includes(p.id));
+
+  const workloadFactors: Record<
+    HardwareExecutionWorkload,
+    { memMult: number; latMult: number; tokMult: number; powerFrac: number; tempDeltaC: number }
+  > = {
+    idle: { memMult: 0.92, latMult: 0.65, tokMult: 0.15, powerFrac: 0.16, tempDeltaC: 12 },
+    decode_int4_awq: { memMult: 1.0, latMult: 1.0, tokMult: 1.0, powerFrac: 0.74, tempDeltaC: 44 },
+    prefill_8k: { memMult: 1.28, latMult: 1.48, tokMult: 1.18, powerFrac: 0.92, tempDeltaC: 53 },
+    qlora_20g_train: { memMult: 1.46, latMult: 1.72, tokMult: 0.56, powerFrac: 0.97, tempDeltaC: 60 },
+    ane_compile_burst: { memMult: 1.16, latMult: 1.18, tokMult: 0.86, powerFrac: 1.0, tempDeltaC: 68 },
+  };
+
+  const wf = workloadFactors[input.workload];
+  const footprintScale = footprintGb / 7.4;
+
+  const evaluated: SiaBatchTargetResult[] = selectedProfiles.map((profile) => {
+    const jitter =
+      (deterministicUnitJitter(`batch:${profile.id}:${input.workload}:${soakTicks}:${seed}`) - 0.5) * 2;
+    const thermalRamp = 1 - Math.exp(-soakTicks / (profile.passiveCooling ? 5.2 : 8.5));
+    const passiveSoakDelta = profile.passiveCooling && input.workload !== 'idle' ? 14 * thermalRamp : 0;
+    const temperatureC = Number(
+      Math.max(
+        28,
+        Math.min(99, 32 + wf.tempDeltaC * (0.45 + 0.55 * thermalRamp) + passiveSoakDelta + jitter * 1.1)
+      ).toFixed(1)
+    );
+
+    const thermalOvershoot = Math.max(0, temperatureC - profile.thermalThrottleTempC);
+    const thermalThrottlePct =
+      thermalOvershoot > 0
+        ? Number(
+            Math.min(
+              profile.passiveCooling ? 32 : 20,
+              4.5 + thermalOvershoot * (profile.passiveCooling ? 3.1 : 2.0)
+            ).toFixed(1)
+          )
+        : 0;
+    const throttleFactor = 1 - thermalThrottlePct / 100;
+
+    // Memory required includes KV cache + runtime overhead scaling with workload
+    const kvRuntimeOverhead =
+      profile.memoryArchitecture === 'UNIFIED_APPLE_SILICON' ? 0.65 : 0.45;
+    const memoryRequiredGb = Number((footprintGb * wf.memMult + kvRuntimeOverhead).toFixed(2));
+    const memoryUtilizationPct = Number(
+      ((memoryRequiredGb / Math.max(0.1, profile.safeMemoryPoolGb)) * 100).toFixed(1)
+    );
+
+    // Throughput scales inversely with model footprint and thermal throttling
+    const throughputTokSec = Number(
+      Math.max(
+        1.0,
+        (profile.baseDecodeTokSec * wf.tokMult * throttleFactor) / Math.pow(footprintScale, 0.78)
+      ).toFixed(1)
+    );
+
+    const latencyMs = Number(
+      Math.max(
+        4.0,
+        (profile.baseLatencyMs * wf.latMult * Math.pow(footprintScale, 0.55)) / throttleFactor
+      ).toFixed(1)
+    );
+
+    const powerWatts = Number(
+      Math.max(
+        5.0,
+        Math.min(profile.powerCapWatts, profile.powerCapWatts * wf.powerFrac * (0.86 + 0.14 * throttleFactor))
+      ).toFixed(1)
+    );
+
+    // Energy per 1,000 generated tokens: J = W * (1000 / tok_per_s)
+    const energyJoulesPer1k = Number(((powerWatts * 1000) / Math.max(1, throughputTokSec)).toFixed(0));
+
+    const reliabilityPct = Number(
+      Math.max(85, profile.reliabilityPct - thermalThrottlePct * 0.08).toFixed(1)
+    );
+
+    const violations: string[] = [];
+    if (memoryRequiredGb > profile.safeMemoryPoolGb) {
+      violations.push(
+        `OOM: requires ${memoryRequiredGb.toFixed(1)} GB > ${profile.safeMemoryPoolGb.toFixed(1)} GB device pool`
+      );
+    }
+    if (memoryRequiredGb > input.constraints.maxMemoryGb) {
+      violations.push(
+        `Memory ${memoryRequiredGb.toFixed(1)} GB > ${input.constraints.maxMemoryGb.toFixed(1)} GB constraint`
+      );
+    }
+    if (profile.accuracyPct < input.constraints.minAccuracyPct) {
+      violations.push(
+        `Accuracy ${profile.accuracyPct.toFixed(1)}% < ${input.constraints.minAccuracyPct.toFixed(1)}% min`
+      );
+    }
+    if (latencyMs > input.constraints.maxLatencyMs) {
+      violations.push(
+        `Latency ${latencyMs.toFixed(1)} ms > ${input.constraints.maxLatencyMs.toFixed(1)} ms cap`
+      );
+    }
+    if (throughputTokSec < input.constraints.minThroughputTokSec) {
+      violations.push(
+        `Throughput ${throughputTokSec.toFixed(1)} tok/s < ${input.constraints.minThroughputTokSec} tok/s min`
+      );
+    }
+    if (energyJoulesPer1k > input.constraints.maxEnergyJoulesPer1k) {
+      violations.push(
+        `Energy ${energyJoulesPer1k} J/1k > ${input.constraints.maxEnergyJoulesPer1k} J/1k cap`
+      );
+    }
+    if (temperatureC > input.constraints.maxTempC) {
+      violations.push(
+        `Thermal ${temperatureC.toFixed(1)} °C > ${input.constraints.maxTempC} °C ceiling`
+      );
+    }
+    if (profile.costUsdPer1M > input.constraints.maxCostUsdPer1M) {
+      violations.push(
+        `Cost $${profile.costUsdPer1M.toFixed(2)}/1M > $${input.constraints.maxCostUsdPer1M.toFixed(2)}/1M cap`
+      );
+    }
+    if (input.constraints.requireSeveVerified && profile.seveStatus !== 'VERIFIED') {
+      violations.push('SEVE verification required');
+    }
+
+    const passesConstraints = violations.length === 0;
+
+    // Normalized composite ranking hint (strictly for tie-breaking among Pareto-optimal nodes; all 7 objectives remain visible)
+    const normTok = Math.min(1, throughputTokSec / 250);
+    const normLat = Math.max(0, 1 - latencyMs / 250);
+    const normEnergy = Math.max(0, 1 - energyJoulesPer1k / 4000);
+    const normCost = Math.max(0, 1 - profile.costUsdPer1M / 0.5);
+    const normAcc = Math.max(0, (profile.accuracyPct - 85) / 10);
+    const compositeUtility = Number(
+      (normAcc * 25 + normTok * 25 + normLat * 20 + normEnergy * 18 + normCost * 12).toFixed(2)
+    );
+
+    return {
+      profileId: profile.id,
+      profileName: profile.name,
+      shortLabel: profile.shortLabel,
+      tier: profile.tier,
+      runtimeStack: profile.runtimeStack,
+      accuracyPct: profile.accuracyPct,
+      latencyMs,
+      throughputTokSec,
+      memoryRequiredGb,
+      safeMemoryPoolGb: profile.safeMemoryPoolGb,
+      memoryUtilizationPct,
+      energyJoulesPer1k,
+      reliabilityPct,
+      costUsdPer1M: profile.costUsdPer1M,
+      temperatureC,
+      thermalThrottlePct,
+      powerWatts,
+      seveStatus: profile.seveStatus,
+      passesConstraints,
+      violations,
+      paretoStatus: passesConstraints ? 'PARETO_OPTIMAL' : 'CONSTRAINT_VIOLATED',
+      dominatedBy: [],
+      compositeUtility,
+    };
+  });
+
+  // Compute exact multi-objective Pareto dominance among constraint-feasible targets
+  const feasible = evaluated.filter((r) => r.passesConstraints);
+  for (const target of feasible) {
+    const dominators = feasible
+      .filter((other) => other.profileId !== target.profileId && dominatesPareto(other, target))
+      .map((other) => other.shortLabel);
+    if (dominators.length > 0) {
+      target.paretoStatus = 'DOMINATED_FEASIBLE';
+      target.dominatedBy = dominators;
+    } else {
+      target.paretoStatus = 'PARETO_OPTIMAL';
+      target.dominatedBy = [];
+    }
+  }
+
+  // Sort: PARETO_OPTIMAL first (by compositeUtility desc), then DOMINATED_FEASIBLE, then CONSTRAINT_VIOLATED (fewest violations first)
+  const statusRank: Record<SiaBatchTargetStatus, number> = {
+    PARETO_OPTIMAL: 0,
+    DOMINATED_FEASIBLE: 1,
+    CONSTRAINT_VIOLATED: 2,
+  };
+  evaluated.sort((a, b) => {
+    if (statusRank[a.paretoStatus] !== statusRank[b.paretoStatus]) {
+      return statusRank[a.paretoStatus] - statusRank[b.paretoStatus];
+    }
+    if (a.paretoStatus === 'CONSTRAINT_VIOLATED' && a.violations.length !== b.violations.length) {
+      return a.violations.length - b.violations.length;
+    }
+    if (b.compositeUtility !== a.compositeUtility) {
+      return b.compositeUtility - a.compositeUtility;
+    }
+    return a.profileId.localeCompare(b.profileId);
+  });
+
+  const paretoOptimal = evaluated.filter((r) => r.paretoStatus === 'PARETO_OPTIMAL');
+  const recommended = paretoOptimal[0] ?? feasible[0] ?? null;
+
+  const digestInput = JSON.stringify({
+    workload: input.workload,
+    modelFootprintGb: footprintGb,
+    soakTicks,
+    constraints: input.constraints,
+    results: evaluated.map((r) => ({
+      id: r.profileId,
+      status: r.paretoStatus,
+      tok: r.throughputTokSec,
+      lat: r.latencyMs,
+      mem: r.memoryRequiredGb,
+      temp: r.temperatureC,
+      violations: r.violations.length,
+    })),
+  });
+
+  return {
+    workload: input.workload,
+    modelFootprintGb: footprintGb,
+    soakTicks,
+    constraints: input.constraints,
+    targetsEvaluated: evaluated.length,
+    feasibleCount: feasible.length,
+    paretoOptimalCount: paretoOptimal.length,
+    violatedCount: evaluated.length - feasible.length,
+    recommendedProfileId: recommended?.profileId ?? null,
+    recommendedProfileName: recommended
+      ? recommended.profileName
+      : 'No Feasible Hardware Profile (Relax Constraints)',
+    results: evaluated,
+    simulationSha256: sha256HexSync(digestInput),
+  };
+}
+
+
