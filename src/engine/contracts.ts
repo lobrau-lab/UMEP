@@ -541,6 +541,26 @@ export const DOMAIN_MAPPINGS: DomainMapping[] = [
     ecosystemBoundary: 'SQLite WAL ledger + same-mount staging-to-CAS atomic commit recovery (CAS-001) + versioned workflow DAG',
     minLevel: 'standard',
   },
+  {
+    number: '13',
+    id: 'dtevolve',
+    name: 'Decision-Tree Factory',
+    shortName: '13. Decision-Tree Factory',
+    group: 'runtime',
+    subEngines: ['DTEvolve Factory', 'Supervisor Proposal Gate', 'Audio FFT & Node Telemetry'],
+    ecosystemBoundary: 'Deterministic JSON tree traversal with rate-limited LLM expansion, signed rollback, and opt-in local frequency telemetry',
+    minLevel: 'standard',
+  },
+  {
+    number: '14',
+    id: 'uai1',
+    name: 'UAI-1 Evidence & Contracts',
+    shortName: '14. UAI-1 Contracts',
+    group: 'runtime',
+    subEngines: ['EVR Outcome Ledger', 'Trace Join & Allowlist', 'Kleene Authority & EVR Go Spec'],
+    ecosystemBoundary: 'Umbrella UAI-1 contracts over evr-universe, local-spark-agent, Nova-Claw & UMEP; deterministic evidence only, missing = null',
+    minLevel: 'standard',
+  },
 ];
 
 export const HARDWARE_NODES: HardwareNodeProfile[] = [

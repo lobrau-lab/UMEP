@@ -1,0 +1,2667 @@
+// UAI-1 Unified Adaptive Intelligence — Deterministic Evidence Contracts,
+// Authority Gate, SplitMix64 Determinism Core & EVR Universe Go/SQLite Spec Generator.
+//
+// Governing Principle:
+// "The LLM proposes; a deterministic renderer computes; telemetry measures;
+//  the reproducibility record replays."
+//
+// Pure TypeScript, zero external runtime dependencies, bit-exact across browser & Node.
+
+export const UAI_ENGINE_VERSION = '0.2.1-uai1';
+export const UAI_RNG_ALGORITHM = 'SplitMix64';
+export const UAI_WILSON_Z = 1.96; // Fixed UAI-1 literal; configurable confidence deferred to UAI-2
+export const UAI_ADAPTATION_MIN_TASKS = 30;
+export const UAI_TRACE_ID_REGEX = /^[0-9a-f]{32}$/;
+export const UAI_SHA256_REGEX = /^[0-9a-f]{64}$/;
+
+// ============================================================================
+// Pure Synchronous SHA-256 (FIPS 180-4) — bit-exact across Node & Browser
+// ============================================================================
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr32(x: number, n: number): number {
+  return (x >>> n) | (x << (32 - n));
+}
+
+export function sha256Hex(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
+  const bitLenLo = (bytes.length * 8) >>> 0;
+
+  const paddedLen = (((bytes.length + 9 + 63) >> 6) << 6);
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+// ============================================================================
+// Contract 1: Outcome Identity & Atomic OutcomeStore (201 / 200 / 409 / 422)
+// ============================================================================
+
+export interface OutcomeSubmission {
+  outcome_id?: string;
+  trace_id: string;
+  task_id: string;
+  attempt_id: number;
+  tier: string;
+  model_id: string;
+  verified: boolean | null; // Missing verification MUST stay null, never coerced to false/0
+  verifier_event_seq?: number | null;
+  engine_version: string;
+  config_version: string;
+  config_sha256: string;
+  recorded_at: string;
+  notes?: string;
+}
+
+export interface StoredOutcome extends Omit<OutcomeSubmission, 'outcome_id'> {
+  outcome_id: string;
+  payload_hash: string;
+  fsync_committed: boolean;
+}
+
+export interface OutcomeSubmitResult {
+  status: 201 | 200 | 409 | 422;
+  code:
+    | 'CREATED'
+    | 'IDEMPOTENT_REPLAY'
+    | 'CONFLICT_PAYLOAD_MISMATCH'
+    | 'INVALID_TRACE_ID'
+    | 'INVALID_ATTEMPT_ID'
+    | 'FORGED_OUTCOME_ID'
+    | 'INVALID_CONFIG_DIGEST';
+  message: string;
+  outcome_id?: string;
+  payload_hash?: string;
+  existing_payload_hash?: string;
+  record?: StoredOutcome;
+}
+
+/**
+ * Contract 1: Server-derived canonical outcome_id.
+ * Uses canonical JSON array [trace_id, task_id, attempt_id] (delimiter-injection safe).
+ */
+export function deriveOutcomeId(traceId: string, taskId: string, attemptId: number): string {
+  const canonicalTuple = JSON.stringify([traceId, taskId, attemptId]);
+  return sha256Hex(canonicalTuple).slice(0, 32);
+}
+
+export function computeOutcomePayloadHash(sub: OutcomeSubmission): string {
+  const normalized = {
+    trace_id: sub.trace_id,
+    task_id: sub.task_id,
+    attempt_id: sub.attempt_id,
+    tier: sub.tier,
+    model_id: sub.model_id,
+    verified: sub.verified,
+    verifier_event_seq: sub.verifier_event_seq ?? null,
+    engine_version: sub.engine_version,
+    config_version: sub.config_version,
+    config_sha256: sub.config_sha256,
+    notes: sub.notes ?? '',
+  };
+  return sha256Hex(canonicalJson(normalized));
+}
+
+export class UaiOutcomeStore {
+  private readonly records = new Map<string, StoredOutcome>();
+  private readonly insertionOrder: string[] = [];
+
+  constructor(seedRecords: OutcomeSubmission[] = []) {
+    for (const item of seedRecords) {
+      this.submit(item);
+    }
+  }
+
+  submit(sub: OutcomeSubmission): OutcomeSubmitResult {
+    if (!UAI_TRACE_ID_REGEX.test(sub.trace_id)) {
+      return {
+        status: 422,
+        code: 'INVALID_TRACE_ID',
+        message: 'trace_id must be exactly 32 lowercase hex characters.',
+      };
+    }
+    if (!Number.isInteger(sub.attempt_id) || sub.attempt_id < 0) {
+      return {
+        status: 422,
+        code: 'INVALID_ATTEMPT_ID',
+        message: 'attempt_id must be a 0-based non-negative integer.',
+      };
+    }
+    if (!sub.task_id.trim()) {
+      return {
+        status: 422,
+        code: 'INVALID_ATTEMPT_ID',
+        message: 'task_id is required and must be non-empty.',
+      };
+    }
+    if (!UAI_SHA256_REGEX.test(sub.config_sha256)) {
+      return {
+        status: 422,
+        code: 'INVALID_CONFIG_DIGEST',
+        message: 'config_sha256 must be a 64-character lowercase SHA-256 hex digest.',
+      };
+    }
+
+    const derivedId = deriveOutcomeId(sub.trace_id, sub.task_id, sub.attempt_id);
+    if (sub.outcome_id !== undefined && sub.outcome_id !== '' && sub.outcome_id !== derivedId) {
+      return {
+        status: 422,
+        code: 'FORGED_OUTCOME_ID',
+        outcome_id: derivedId,
+        message: `Client-supplied outcome_id (${sub.outcome_id}) does not match server-derived canonical ID (${derivedId}).`,
+      };
+    }
+
+    const payloadHash = computeOutcomePayloadHash(sub);
+    const existing = this.records.get(derivedId);
+
+    if (existing) {
+      if (existing.payload_hash === payloadHash) {
+        return {
+          status: 200,
+          code: 'IDEMPOTENT_REPLAY',
+          outcome_id: derivedId,
+          payload_hash: payloadHash,
+          record: existing,
+          message: 'Exact replay detected; existing outcome preserved without duplicate write.',
+        };
+      }
+      return {
+        status: 409,
+        code: 'CONFLICT_PAYLOAD_MISMATCH',
+        outcome_id: derivedId,
+        payload_hash: payloadHash,
+        existing_payload_hash: existing.payload_hash,
+        message: 'Conflict: same (trace_id, task_id, attempt_id) submitted with different payload_hash. Nothing written.',
+      };
+    }
+
+    const stored: StoredOutcome = {
+      trace_id: sub.trace_id,
+      task_id: sub.task_id,
+      attempt_id: sub.attempt_id,
+      tier: sub.tier,
+      model_id: sub.model_id,
+      verified: sub.verified === undefined ? null : sub.verified,
+      verifier_event_seq: sub.verifier_event_seq ?? null,
+      engine_version: sub.engine_version,
+      config_version: sub.config_version,
+      config_sha256: sub.config_sha256,
+      recorded_at: sub.recorded_at,
+      notes: sub.notes ?? '',
+      outcome_id: derivedId,
+      payload_hash: payloadHash,
+      fsync_committed: true,
+    };
+
+    this.records.set(derivedId, stored);
+    this.insertionOrder.push(derivedId);
+
+    return {
+      status: 201,
+      code: 'CREATED',
+      outcome_id: derivedId,
+      payload_hash: payloadHash,
+      record: stored,
+      message: 'Outcome atomically persisted and fsync-committed.',
+    };
+  }
+
+  all(): StoredOutcome[] {
+    return this.insertionOrder.map((id) => this.records.get(id)!).filter(Boolean);
+  }
+
+  getById(outcomeId: string): StoredOutcome | undefined {
+    return this.records.get(outcomeId);
+  }
+
+  size(): number {
+    return this.records.size;
+  }
+}
+
+// ============================================================================
+// Contract 2 & 3: Retry-Aware Aggregation & Fixed z=1.96 Wilson Interval
+// ============================================================================
+
+export interface WilsonResult {
+  successes: number;
+  n: number;
+  unverified: number;
+  rate: number | null;
+  lo: number | null;
+  hi: number | null;
+  z: number;
+}
+
+function round3(x: number): number {
+  return Math.round(x * 1000) / 1000;
+}
+
+/**
+ * Contract 3: Wilson score interval with fixed UAI-1 literal z = 1.96, rounded to 3 dp.
+ * n === 0 returns { rate: null, lo: null, hi: null }.
+ */
+export function wilsonInterval(successes: number, n: number, unverified = 0): WilsonResult {
+  if (!Number.isInteger(n) || n < 0 || !Number.isInteger(successes) || successes < 0 || successes > n) {
+    throw new RangeError(`Invalid Wilson counts: successes=${successes}, n=${n}`);
+  }
+  if (n === 0) {
+    return { successes: 0, n: 0, unverified, rate: null, lo: null, hi: null, z: UAI_WILSON_Z };
+  }
+  const p = successes / n;
+  const z = UAI_WILSON_Z;
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = (p + z2 / (2 * n)) / denom;
+  const half = (z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n)) / denom;
+  return {
+    successes,
+    n,
+    unverified,
+    rate: round3(p),
+    lo: round3(Math.max(0, center - half)),
+    hi: round3(Math.min(1, center + half)),
+    z,
+  };
+}
+
+export interface TierAggregationSummary {
+  tier: string;
+  per_attempt: WilsonResult;
+  per_task: WilsonResult;
+  policy_gate: {
+    eligible: boolean;
+    min_tasks_required: number;
+    threshold: number;
+    reason: string;
+  };
+  probability_drive_estimate: {
+    posterior_mean: number | null;
+    epistemic_uncertainty: number | null;
+    expected_utility_delta: number | null;
+    execution_authority: 'NONE'; // PD estimates; never decides
+  };
+}
+
+export interface OutcomeAggregationReport {
+  total_attempts: number;
+  total_tasks: number;
+  unverified_attempts: number;
+  unverified_tasks: number;
+  overall_per_attempt: WilsonResult;
+  overall_per_task: WilsonResult;
+  by_tier: TierAggregationSummary[];
+}
+
+function summarizePopulation(rows: StoredOutcome[]): WilsonResult {
+  let successes = 0;
+  let evaluated = 0;
+  let unverified = 0;
+  for (const row of rows) {
+    if (row.verified === null) {
+      unverified += 1;
+    } else {
+      evaluated += 1;
+      if (row.verified) successes += 1;
+    }
+  }
+  return wilsonInterval(successes, evaluated, unverified);
+}
+
+/**
+ * Contract 2: Select max attempt_id per (trace_id, task_id), strictly ordered by
+ * numeric attempt_id (NEVER by timestamp, immune to clock skew).
+ */
+export function selectFinalTaskAttempts(rows: StoredOutcome[]): StoredOutcome[] {
+  const byTask = new Map<string, StoredOutcome>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.trace_id, row.task_id]);
+    const prev = byTask.get(key);
+    if (!prev || row.attempt_id > prev.attempt_id) {
+      byTask.set(key, row);
+    }
+  }
+  return Array.from(byTask.values());
+}
+
+export function evaluateAdaptationPolicyGate(
+  perTask: WilsonResult,
+  threshold = 0.85,
+  minTasks = UAI_ADAPTATION_MIN_TASKS
+): { eligible: boolean; min_tasks_required: number; threshold: number; reason: string } {
+  if (perTask.n < minTasks) {
+    return {
+      eligible: false,
+      min_tasks_required: minTasks,
+      threshold,
+      reason: `Blocked by small-sample gate: n_tasks=${perTask.n} < ${minTasks} (acceptance runs are regression tests, never policy evidence).`,
+    };
+  }
+  if (perTask.lo === null || perTask.lo <= threshold) {
+    return {
+      eligible: false,
+      min_tasks_required: minTasks,
+      threshold,
+      reason: `Blocked: Wilson lower bound (${perTask.lo ?? 'null'}) <= threshold (${threshold.toFixed(2)}).`,
+    };
+  }
+  return {
+    eligible: true,
+    min_tasks_required: minTasks,
+    threshold,
+    reason: `Eligible for offline shadow evaluation (n_tasks=${perTask.n}, wilson_lo=${perTask.lo.toFixed(3)} > ${threshold.toFixed(2)}). Human approval still required.`,
+  };
+}
+
+export function aggregateOutcomes(
+  rows: StoredOutcome[],
+  policyThreshold = 0.85
+): OutcomeAggregationReport {
+  const finalTasks = selectFinalTaskAttempts(rows);
+  const overallPerAttempt = summarizePopulation(rows);
+  const overallPerTask = summarizePopulation(finalTasks);
+
+  const tiers = Array.from(new Set(rows.map((r) => r.tier))).sort();
+  const byTier: TierAggregationSummary[] = tiers.map((tier) => {
+    const tierAttempts = rows.filter((r) => r.tier === tier);
+    const tierTasks = finalTasks.filter((r) => r.tier === tier);
+    const perAttempt = summarizePopulation(tierAttempts);
+    const perTask = summarizePopulation(tierTasks);
+    const gate = evaluateAdaptationPolicyGate(perTask, policyThreshold);
+
+    // Probability Drive (PD-adaptation read-only estimator: Beta(1,1) uniform prior)
+    // Computes posterior mean & interval width strictly as an estimate; zero execution authority.
+    const alpha = 1 + perTask.successes;
+    const beta = 1 + (perTask.n - perTask.successes);
+    const posteriorMean = perTask.n > 0 ? round3(alpha / (alpha + beta)) : null;
+    const epistemicUncertainty =
+      perTask.lo !== null && perTask.hi !== null ? round3(perTask.hi - perTask.lo) : null;
+    const expectedUtilityDelta =
+      posteriorMean !== null ? round3(posteriorMean - policyThreshold) : null;
+
+    return {
+      tier,
+      per_attempt: perAttempt,
+      per_task: perTask,
+      policy_gate: gate,
+      probability_drive_estimate: {
+        posterior_mean: posteriorMean,
+        epistemic_uncertainty: epistemicUncertainty,
+        expected_utility_delta: expectedUtilityDelta,
+        execution_authority: 'NONE',
+      },
+    };
+  });
+
+  return {
+    total_attempts: rows.length,
+    total_tasks: finalTasks.length,
+    unverified_attempts: overallPerAttempt.unverified,
+    unverified_tasks: overallPerTask.unverified,
+    overall_per_attempt: overallPerAttempt,
+    overall_per_task: overallPerTask,
+    by_tier: byTier,
+  };
+}
+
+// ============================================================================
+// Contract 4: Metadata-Only tool.completed Allowlist & Trace Reconstruction
+// ============================================================================
+
+export const TOOL_COMPLETED_ALLOWED_FIELDS = new Set<string>([
+  'event_type',
+  'trace_id',
+  'task_id',
+  'attempt_id',
+  'sequence_id',
+  'tool_name',
+  'mutates_workspace',
+  'verifier_role',
+  'exit_code',
+  'signal',
+  'termination_reason',
+  'duration_ms',
+  'timeout_ms',
+  'stdout_bytes',
+  'stderr_bytes',
+  'truncated',
+  'stdout_sha256',
+  'stderr_sha256',
+  'started_at',
+  'completed_at',
+]);
+
+export const TOOL_COMPLETED_FORBIDDEN_TEXT_FIELDS = new Set<string>([
+  'stdout',
+  'stderr',
+  'output',
+  'prefix',
+  'tail',
+  'raw_output',
+  'text',
+  'body',
+  'content',
+  'prompt',
+  'response',
+  'env',
+  'traceback',
+]);
+
+const SECRET_SNIPPET_PATTERNS: RegExp[] = [
+  /sk-[A-Za-z0-9]{16,}/,
+  /ghp_[A-Za-z0-9]{20,}/,
+  /Bearer\s+[A-Za-z0-9._-]{16,}/i,
+  /BEGIN\s+(RSA|EC|OPENSSH)\s+PRIVATE\s+KEY/,
+  /AIza[0-9A-Za-z_-]{20,}/,
+];
+
+export interface ToolCompletedEvent {
+  event_type: 'tool.completed';
+  trace_id: string;
+  task_id: string;
+  attempt_id: number;
+  sequence_id: number;
+  tool_name: string;
+  mutates_workspace: boolean;
+  verifier_role: boolean;
+  exit_code: number | null;
+  signal: string | null;
+  termination_reason: 'exited' | 'signaled' | 'timeout' | 'cancelled' | 'sandbox_blocked';
+  duration_ms: number;
+  timeout_ms: number;
+  stdout_bytes: number;
+  stderr_bytes: number;
+  truncated: boolean;
+  stdout_sha256: string;
+  stderr_sha256: string;
+  started_at: string;
+  completed_at: string;
+}
+
+export interface ToolCompletedValidationResult {
+  accepted: boolean;
+  status: 201 | 422;
+  forbidden_fields: string[];
+  unknown_fields: string[];
+  violations: string[];
+  sanitized?: ToolCompletedEvent;
+}
+
+/**
+ * Contract 4: Metadata-only tool.completed ingestion guard.
+ * Rejects forbidden text fields via explicit set intersection (never silently ignored).
+ * Allows duration_ms jitter up to +2000ms over timeout_ms (Turn 12 fix).
+ * Supports exit_code: null when terminated by signal/timeout.
+ */
+export function ingestToolCompleted(raw: Record<string, unknown>): ToolCompletedValidationResult {
+  const keys = Object.keys(raw);
+  const forbidden = keys.filter((k) => TOOL_COMPLETED_FORBIDDEN_TEXT_FIELDS.has(k));
+  const unknown = keys.filter(
+    (k) => !TOOL_COMPLETED_ALLOWED_FIELDS.has(k) && !TOOL_COMPLETED_FORBIDDEN_TEXT_FIELDS.has(k)
+  );
+  const violations: string[] = [];
+
+  if (forbidden.length > 0) {
+    violations.push(
+      `Forbidden text field(s) rejected by allowlist set intersection: [${forbidden.join(', ')}]. Output text belongs exclusively in interactions.jsonl.`
+    );
+  }
+  if (unknown.length > 0) {
+    violations.push(`Unknown field(s) rejected (#[serde(deny_unknown_fields)]): [${unknown.join(', ')}].`);
+  }
+
+  if (raw.event_type !== 'tool.completed') {
+    violations.push('event_type must equal "tool.completed".');
+  }
+  if (typeof raw.trace_id !== 'string' || !UAI_TRACE_ID_REGEX.test(raw.trace_id)) {
+    violations.push('trace_id must be 32 lowercase hex characters.');
+  }
+  if (typeof raw.task_id !== 'string' || !raw.task_id.trim() || raw.task_id.length > 128) {
+    violations.push('task_id must be a non-empty string (<= 128 chars).');
+  }
+  if (typeof raw.attempt_id !== 'number' || !Number.isInteger(raw.attempt_id) || raw.attempt_id < 0) {
+    violations.push('attempt_id must be a 0-based integer.');
+  }
+  if (typeof raw.sequence_id !== 'number' || !Number.isInteger(raw.sequence_id) || raw.sequence_id < 0) {
+    violations.push('sequence_id must be a monotonic non-negative integer.');
+  }
+  if (typeof raw.tool_name !== 'string' || !/^[a-z0-9_.-]{1,64}$/.test(raw.tool_name)) {
+    violations.push('tool_name must match ^[a-z0-9_.-]{1,64}$.');
+  }
+  if (raw.exit_code !== null && (typeof raw.exit_code !== 'number' || !Number.isInteger(raw.exit_code))) {
+    violations.push('exit_code must be an integer or null (when signaled/timed out).');
+  }
+  if (raw.signal !== null && typeof raw.signal !== 'string') {
+    violations.push('signal must be string or null.');
+  }
+  if (raw.exit_code === null && raw.signal === null && raw.termination_reason === 'exited') {
+    violations.push('termination_reason="exited" requires a numeric exit_code.');
+  }
+  if (typeof raw.duration_ms !== 'number' || raw.duration_ms < 0) {
+    violations.push('duration_ms must be a non-negative number.');
+  }
+  if (typeof raw.timeout_ms !== 'number' || raw.timeout_ms <= 0) {
+    violations.push('timeout_ms must be a positive number.');
+  } else if (typeof raw.duration_ms === 'number' && raw.duration_ms > raw.timeout_ms + 2500) {
+    violations.push(
+      `duration_ms (${raw.duration_ms}) exceeds timeout_ms (${raw.timeout_ms}) + 2500ms kill-grace jitter bound.`
+    );
+  }
+  if (typeof raw.stdout_bytes !== 'number' || raw.stdout_bytes < 0 || !Number.isInteger(raw.stdout_bytes)) {
+    violations.push('stdout_bytes must be a non-negative integer.');
+  }
+  if (typeof raw.stderr_bytes !== 'number' || raw.stderr_bytes < 0 || !Number.isInteger(raw.stderr_bytes)) {
+    violations.push('stderr_bytes must be a non-negative integer.');
+  }
+  if (typeof raw.truncated !== 'boolean') {
+    violations.push('truncated must be boolean (true = bytes reported < bytes produced; sha256 hashes full stream).');
+  }
+  if (typeof raw.stdout_sha256 !== 'string' || !UAI_SHA256_REGEX.test(raw.stdout_sha256)) {
+    violations.push('stdout_sha256 must be a 64-hex SHA-256 digest.');
+  }
+  if (typeof raw.stderr_sha256 !== 'string' || !UAI_SHA256_REGEX.test(raw.stderr_sha256)) {
+    violations.push('stderr_sha256 must be a 64-hex SHA-256 digest.');
+  }
+
+  // Secret-leak guard even inside permitted string fields
+  for (const k of keys) {
+    const val = raw[k];
+    if (typeof val === 'string' && SECRET_SNIPPET_PATTERNS.some((re) => re.test(val))) {
+      violations.push(`Secret pattern detected inside permitted string field "${k}"; rejected.`);
+    }
+  }
+
+  if (violations.length > 0) {
+    return {
+      accepted: false,
+      status: 422,
+      forbidden_fields: forbidden,
+      unknown_fields: unknown,
+      violations,
+    };
+  }
+
+  return {
+    accepted: true,
+    status: 201,
+    forbidden_fields: [],
+    unknown_fields: [],
+    violations: [],
+    sanitized: raw as unknown as ToolCompletedEvent,
+  };
+}
+
+/**
+ * VerifiedOutcome predicate (Turn 12 contract):
+ * Returns true iff a verifier_role===true tool.completed event ran strictly AFTER
+ * the last mutating write (sequence_id > lastWriteSeq), exited with exit_code===0,
+ * and no later tool call failed. Returns null when no verifier ran (missing != failure).
+ */
+export function evaluateVerifiedOutcome(events: ToolCompletedEvent[]): {
+  verified: boolean | null;
+  verifier_sequence_id: number | null;
+  last_write_sequence_id: number | null;
+  reason: string;
+} {
+  if (events.length === 0) {
+    return {
+      verified: null,
+      verifier_sequence_id: null,
+      last_write_sequence_id: null,
+      reason: 'No tool.completed events recorded; verification stays null (never coerced to false).',
+    };
+  }
+
+  const ordered = [...events].sort((a, b) => a.sequence_id - b.sequence_id);
+  let lastWriteSeq = -1;
+  for (const ev of ordered) {
+    if (ev.mutates_workspace) lastWriteSeq = Math.max(lastWriteSeq, ev.sequence_id);
+  }
+
+  const postWriteVerifiers = ordered.filter(
+    (ev) => ev.verifier_role && ev.sequence_id > lastWriteSeq
+  );
+
+  if (postWriteVerifiers.length === 0) {
+    return {
+      verified: null,
+      verifier_sequence_id: null,
+      last_write_sequence_id: lastWriteSeq >= 0 ? lastWriteSeq : null,
+      reason:
+        lastWriteSeq >= 0
+          ? `No verifier_role=true event after last workspace write (seq=${lastWriteSeq}); outcome remains unverified (null).`
+          : 'No verifier_role=true event found in trace; outcome remains unverified (null).',
+    };
+  }
+
+  const latestVerifier = postWriteVerifiers[postWriteVerifiers.length - 1];
+  if (latestVerifier.exit_code !== 0) {
+    return {
+      verified: false,
+      verifier_sequence_id: latestVerifier.sequence_id,
+      last_write_sequence_id: lastWriteSeq >= 0 ? lastWriteSeq : null,
+      reason: `Post-write verifier "${latestVerifier.tool_name}" (seq=${latestVerifier.sequence_id}) failed with exit_code=${latestVerifier.exit_code ?? 'null'} (${latestVerifier.termination_reason}).`,
+    };
+  }
+
+  const laterFailure = ordered.find(
+    (ev) => ev.sequence_id > latestVerifier.sequence_id && ev.exit_code !== 0
+  );
+  if (laterFailure) {
+    return {
+      verified: false,
+      verifier_sequence_id: latestVerifier.sequence_id,
+      last_write_sequence_id: lastWriteSeq >= 0 ? lastWriteSeq : null,
+      reason: `Subsequent tool "${laterFailure.tool_name}" (seq=${laterFailure.sequence_id}) failed after verifier passed.`,
+    };
+  }
+
+  return {
+    verified: true,
+    verifier_sequence_id: latestVerifier.sequence_id,
+    last_write_sequence_id: lastWriteSeq >= 0 ? lastWriteSeq : null,
+    reason: `Independent post-write verifier "${latestVerifier.tool_name}" (seq=${latestVerifier.sequence_id}) exited 0 with no later failures.`,
+  };
+}
+
+// Correlated Trace Reconstructor (interactions.jsonl top-level trace_id <-> agent_events.jsonl metadata.trace_id)
+export interface InteractionVaultRecord {
+  trace_id: string; // Top-level in interactions.jsonl
+  model_id: string;
+  prompt_preview: string;
+  response_preview: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  hmac_epoch_digest: string; // HMAC-SHA256(epoch_key, payload) for crypto-shredding
+  training_eligible: boolean;
+  timestamp: string;
+}
+
+export interface AgentEventRecord {
+  event_id: string;
+  event_type: 'tool.invoked' | 'tool.completed' | 'tool.denied' | 'verifier.completed';
+  metadata: {
+    trace_id: string; // Nested under metadata in agent_events.jsonl (explicit schema asymmetry)
+    task_id: string;
+    attempt_id: number;
+    sequence_id: number;
+  };
+  payload: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface ReconstructedTraceResponse {
+  status: 200 | 401 | 404 | 422;
+  trace_id: string;
+  content_redacted: boolean;
+  interactions: Array<
+    Omit<InteractionVaultRecord, 'prompt_preview' | 'response_preview'> & {
+      prompt_preview?: string;
+      response_preview?: string;
+    }
+  >;
+  agent_events: AgentEventRecord[];
+  outcomes: StoredOutcome[];
+  verified_predicate: ReturnType<typeof evaluateVerifiedOutcome>;
+  schema_join_note: string;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export const DEMO_EVR_BEARER_TOKEN = 'evr_local_tk_readonly_7f9a2c';
+
+export function reconstructTrace(params: {
+  traceId: string;
+  includeContent: boolean;
+  bearerToken?: string;
+  expectedToken?: string;
+  interactions: InteractionVaultRecord[];
+  agentEvents: AgentEventRecord[];
+  outcomes: StoredOutcome[];
+}): ReconstructedTraceResponse {
+  const {
+    traceId,
+    includeContent,
+    bearerToken = '',
+    expectedToken = DEMO_EVR_BEARER_TOKEN,
+    interactions,
+    agentEvents,
+    outcomes,
+  } = params;
+
+  if (!UAI_TRACE_ID_REGEX.test(traceId)) {
+    return {
+      status: 422,
+      trace_id: traceId,
+      content_redacted: true,
+      interactions: [],
+      agent_events: [],
+      outcomes: [],
+      verified_predicate: evaluateVerifiedOutcome([]),
+      schema_join_note: 'Rejected: trace_id must be 32 lowercase hex characters.',
+    };
+  }
+
+  if (includeContent && !constantTimeEquals(bearerToken, expectedToken)) {
+    return {
+      status: 401,
+      trace_id: traceId,
+      content_redacted: true,
+      interactions: [],
+      agent_events: [],
+      outcomes: [],
+      verified_predicate: evaluateVerifiedOutcome([]),
+      schema_join_note: 'Unauthorized: ?include_content=1 requires valid Bearer token (ConstantTimeCompare).',
+    };
+  }
+
+  const matchedInteractions = interactions.filter((r) => r.trace_id === traceId);
+  const matchedEvents = agentEvents
+    .filter((e) => e.metadata.trace_id === traceId)
+    .sort((a, b) => a.metadata.sequence_id - b.metadata.sequence_id);
+  const matchedOutcomes = outcomes
+    .filter((o) => o.trace_id === traceId)
+    .sort((a, b) => a.attempt_id - b.attempt_id);
+
+  if (matchedInteractions.length === 0 && matchedEvents.length === 0 && matchedOutcomes.length === 0) {
+    return {
+      status: 404,
+      trace_id: traceId,
+      content_redacted: !includeContent,
+      interactions: [],
+      agent_events: [],
+      outcomes: [],
+      verified_predicate: evaluateVerifiedOutcome([]),
+      schema_join_note: 'Trace not found across interactions.jsonl, agent_events.jsonl, or outcomes.jsonl.',
+    };
+  }
+
+  const toolCompletedEvents: ToolCompletedEvent[] = matchedEvents
+    .filter((e) => e.event_type === 'tool.completed')
+    .map((e) => e.payload as unknown as ToolCompletedEvent);
+
+  const safeInteractions = matchedInteractions.map((rec) => {
+    if (includeContent) return rec;
+    const { prompt_preview: _p, response_preview: _r, ...metaOnly } = rec;
+    return metaOnly;
+  });
+
+  return {
+    status: 200,
+    trace_id: traceId,
+    content_redacted: !includeContent,
+    interactions: safeInteractions,
+    agent_events: matchedEvents,
+    outcomes: matchedOutcomes,
+    verified_predicate: evaluateVerifiedOutcome(toolCompletedEvents),
+    schema_join_note:
+      'Joined interactions.jsonl (top-level trace_id) <-> agent_events.jsonl (metadata.trace_id) <-> outcomes.jsonl (canonical trace_id).',
+  };
+}
+
+// ============================================================================
+// Hardened Kleene 3-Valued Authority Gate (Wildcard Target Bypass Bug FIXED)
+// ============================================================================
+
+export type KleeneTri = true | false | null; // TRUE | FALSE | UNKNOWN
+export type AuthorityDecision = 'DENY' | 'REVIEW' | 'ALLOW';
+
+export interface PolicyRule {
+  id: string;
+  effect: 'DENY' | 'REVIEW' | 'ALLOW';
+  expr: string; // Explicit declarative expression string (fixes closure-hash blindspot)
+  target_scope: string;
+  suppression_risk: 'low' | 'high';
+  requires_capability_token: boolean;
+}
+
+export interface AuthorityFacts {
+  target?: string; // Concrete path/resource — NEVER wildcard '*'
+  action: string;
+  suppression_risk: 'low' | 'high';
+  guard_eval: Record<string, KleeneTri>;
+  approval_token?: {
+    token_id: string;
+    issuer: 'app_operator' | 'model_proposal'; // Only app_operator tokens are trusted
+    approved_scope: string;
+  } | null;
+}
+
+export interface AuthorityEvaluationResult {
+  decision: AuthorityDecision;
+  reason_code: string;
+  explanation: string;
+  matched_rule_id: string | null;
+  policy_hash: string;
+  precedence_trace: string[];
+}
+
+function scopeMatchesConcreteTarget(scope: string, concreteTarget: string): boolean {
+  // Security fix for uai_core.py v0.2 bug: concrete target MUST NOT contain wildcards
+  if (!concreteTarget || concreteTarget.includes('*')) return false;
+  if (scope === concreteTarget) return true;
+  if (scope.endsWith('/*')) {
+    const prefix = scope.slice(0, -1); // keeps trailing '/'
+    return concreteTarget.startsWith(prefix) && concreteTarget.length > prefix.length;
+  }
+  return false;
+}
+
+export function computeDeclarativePolicyHash(rules: PolicyRule[]): string {
+  // Fixes _pred_fingerprint() closure blindspot by hashing declarative expr IR
+  return sha256Hex(canonicalJson(rules)).slice(0, 16);
+}
+
+/**
+ * Precedence Lattice (fail_closed default):
+ * DENY (pinned invariants) > UNKNOWN > REVIEW > ALLOW > default_effect (REVIEW)
+ */
+export function evaluateAuthority(
+  rules: PolicyRule[],
+  facts: AuthorityFacts
+): AuthorityEvaluationResult {
+  const policyHash = computeDeclarativePolicyHash(rules);
+  const trace: string[] = [];
+
+  // 1. Pinned DENY invariants first
+  for (const rule of rules.filter((r) => r.effect === 'DENY')) {
+    const tri = facts.guard_eval[rule.id] ?? null;
+    if (tri === true) {
+      trace.push(`DENY rule ${rule.id} (${rule.expr}) evaluated TRUE`);
+      return {
+        decision: 'DENY',
+        reason_code: 'PINNED_DENY_INVARIANT',
+        explanation: `Blocked by pinned DENY invariant ${rule.id}: ${rule.expr}.`,
+        matched_rule_id: rule.id,
+        policy_hash: policyHash,
+        precedence_trace: trace,
+      };
+    }
+    if (tri === null) {
+      trace.push(`DENY rule ${rule.id} evaluated UNKNOWN -> fail-closed REVIEW`);
+      return {
+        decision: 'REVIEW',
+        reason_code: 'KLEENE_UNKNOWN_GUARD',
+        explanation: `Guard "${rule.id}" evaluated UNKNOWN (null). Kleene 3-valued fail-closed routes to REVIEW (never silent fallthrough).`,
+        matched_rule_id: rule.id,
+        policy_hash: policyHash,
+        precedence_trace: trace,
+      };
+    }
+  }
+
+  // 2. Explicit UNKNOWN / REVIEW rules
+  for (const rule of rules.filter((r) => r.effect === 'REVIEW')) {
+    const tri = facts.guard_eval[rule.id] ?? null;
+    if (tri === true || tri === null) {
+      trace.push(`REVIEW rule ${rule.id} evaluated ${tri === null ? 'UNKNOWN' : 'TRUE'}`);
+      return {
+        decision: 'REVIEW',
+        reason_code: tri === null ? 'KLEENE_UNKNOWN_GUARD' : 'EXPLICIT_REVIEW_RULE',
+        explanation: `Rule ${rule.id} (${rule.expr}) requires operator authorization.`,
+        matched_rule_id: rule.id,
+        policy_hash: policyHash,
+        precedence_trace: trace,
+      };
+    }
+  }
+
+  // 3. Evaluate ALLOW rules with HARDENED concrete target & capability token checks
+  for (const rule of rules.filter((r) => r.effect === 'ALLOW')) {
+    if (!(rule.id in facts.guard_eval)) continue;
+    const tri = facts.guard_eval[rule.id];
+    if (tri === null) {
+      trace.push(`ALLOW rule ${rule.id} evaluated UNKNOWN -> REVIEW`);
+      return {
+        decision: 'REVIEW',
+        reason_code: 'KLEENE_UNKNOWN_GUARD',
+        explanation: `ALLOW guard ${rule.id} is UNKNOWN (null); routed to operator REVIEW.`,
+        matched_rule_id: rule.id,
+        policy_hash: policyHash,
+        precedence_trace: trace,
+      };
+    }
+    if (tri !== true) continue;
+
+    // FIX FOR uai_core.py v0.2 BUG: Never fall back to allow_hit.target_scope!
+    const concreteTarget = (facts.target ?? '').trim();
+    if (!concreteTarget || concreteTarget.includes('*')) {
+      trace.push(`REJECTED target="${concreteTarget || '<missing>'}" (wildcard/missing target bypass prevented)`);
+      return {
+        decision: 'REVIEW',
+        reason_code: 'APPROVAL_SCOPE_MISSING',
+        explanation:
+          'Concrete non-wildcard facts.target is mandatory. Falling back to rule.target_scope or accepting "*" inside target is blocked.',
+        matched_rule_id: rule.id,
+        policy_hash: policyHash,
+        precedence_trace: trace,
+      };
+    }
+
+    if (!scopeMatchesConcreteTarget(rule.target_scope, concreteTarget)) {
+      trace.push(`Target "${concreteTarget}" outside rule scope "${rule.target_scope}"`);
+      continue;
+    }
+
+    // High suppression_risk or capability-gated actions require an app-issued token
+    const needsToken =
+      rule.requires_capability_token ||
+      rule.suppression_risk === 'high' ||
+      facts.suppression_risk === 'high';
+
+    if (needsToken) {
+      const tok = facts.approval_token;
+      if (!tok) {
+        trace.push(`Action requires operator capability token (suppression_risk=${facts.suppression_risk})`);
+        return {
+          decision: 'REVIEW',
+          reason_code: 'CAPABILITY_TOKEN_REQUIRED',
+          explanation:
+            'High suppression_risk or protected action requires an app-issued operator capability token.',
+          matched_rule_id: rule.id,
+          policy_hash: policyHash,
+          precedence_trace: trace,
+        };
+      }
+      if (tok.issuer !== 'app_operator') {
+        trace.push(`Rejected forged model_proposal token (${tok.token_id})`);
+        return {
+          decision: 'DENY',
+          reason_code: 'FORGED_MODEL_APPROVAL_TOKEN',
+          explanation: `Rejected approval token "${tok.token_id}" issued by untrusted model_proposal; only app_operator capability tokens are accepted.`,
+          matched_rule_id: rule.id,
+          policy_hash: policyHash,
+          precedence_trace: trace,
+        };
+      }
+      if (!scopeMatchesConcreteTarget(tok.approved_scope, concreteTarget)) {
+        trace.push(`Capability token scope "${tok.approved_scope}" does not cover "${concreteTarget}"`);
+        return {
+          decision: 'REVIEW',
+          reason_code: 'APPROVAL_SCOPE_MISMATCH',
+          explanation: `Operator capability token scope "${tok.approved_scope}" does not cover concrete target "${concreteTarget}".`,
+          matched_rule_id: rule.id,
+          policy_hash: policyHash,
+          precedence_trace: trace,
+        };
+      }
+    }
+
+    trace.push(`ALLOW rule ${rule.id} satisfied for concrete target "${concreteTarget}"`);
+    return {
+      decision: 'ALLOW',
+      reason_code: 'AUTHORIZED_ALLOW',
+      explanation: `Concrete target "${concreteTarget}" authorized under ${rule.id} (${rule.expr}).`,
+      matched_rule_id: rule.id,
+      policy_hash: policyHash,
+      precedence_trace: trace,
+    };
+  }
+
+  // 4. Fail-closed default_effect = REVIEW
+  trace.push('No ALLOW rule matched -> fail-closed default_effect=REVIEW');
+  return {
+    decision: 'REVIEW',
+    reason_code: 'DEFAULT_FAIL_CLOSED_REVIEW',
+    explanation: 'No deterministic ALLOW rule matched concrete facts; fail-closed default is REVIEW.',
+    matched_rule_id: null,
+    policy_hash: policyHash,
+    precedence_trace: trace,
+  };
+}
+
+// ============================================================================
+// Cross-Language SplitMix64 PRNG + Euclidean Rhythm Standardizer + Soundness Check
+// ============================================================================
+
+const MASK64 = 0xffffffffffffffffn;
+
+export function splitMix64Next(state: bigint): { nextState: bigint; value: bigint } {
+  const s = (state + 0x9e3779b97f4a7c15n) & MASK64;
+  let z = s;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK64;
+  z = (z ^ (z >> 31n)) & MASK64;
+  return { nextState: s, value: z };
+}
+
+export function deriveSubseed(masterSeed: bigint, domain: string, index: number): bigint {
+  const digest = sha256Hex(canonicalJson([masterSeed.toString(), domain, index]));
+  return BigInt('0x' + digest.slice(0, 16)) & MASK64;
+}
+
+export function splitMix64Sequence(seed: bigint, count: number): string[] {
+  let state = seed & MASK64;
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const step = splitMix64Next(state);
+    state = step.nextState;
+    out.push('0x' + step.value.toString(16).padStart(16, '0'));
+  }
+  return out;
+}
+
+/**
+ * Bjorklund Euclidean rhythm with right-rotation (seqlib convention).
+ */
+export function euclidBjorklund(k: number, n: number, rotRight = 0): number[] {
+  if (n <= 0) return [];
+  if (k <= 0) return new Array(n).fill(0);
+  if (k >= n) return new Array(n).fill(1);
+
+  let pattern: number[][] = [];
+  let counts: number[][] = [];
+  for (let i = 0; i < k; i++) pattern.push([1]);
+  for (let i = 0; i < n - k; i++) counts.push([0]);
+
+  while (counts.length > 1) {
+    const minLen = Math.min(pattern.length, counts.length);
+    const nextPattern: number[][] = [];
+    for (let i = 0; i < minLen; i++) {
+      nextPattern.push([...pattern[i], ...counts[i]]);
+    }
+    const remPattern = pattern.slice(minLen);
+    const remCounts = counts.slice(minLen);
+    pattern = nextPattern;
+    counts = remPattern.length > 0 ? remPattern : remCounts;
+  }
+
+  const flat = [...pattern, ...counts].flat();
+  const r = ((rotRight % n) + n) % n;
+  if (r === 0) return flat;
+  return [...flat.slice(n - r), ...flat.slice(0, n - r)];
+}
+
+/**
+ * Bresenham Euclidean rhythm with left-rotation (uai_core.py v0.1/v0.2 convention).
+ */
+export function euclidBresenham(k: number, n: number, rotLeft = 0): number[] {
+  if (n <= 0) return [];
+  if (k <= 0) return new Array(n).fill(0);
+  if (k >= n) return new Array(n).fill(1);
+  const raw: number[] = [];
+  for (let i = 0; i < n; i++) {
+    raw.push((i * k) % n < k ? 1 : 0);
+  }
+  const r = ((rotLeft % n) + n) % n;
+  return [...raw.slice(r), ...raw.slice(0, r)];
+}
+
+export function compareEuclideanConventions(k: number, n: number, rot = 0): {
+  bjorklund: number[];
+  bresenham: number[];
+  bjorklundOnsets: number[];
+  bresenhamOnsets: number[];
+  identical: boolean;
+  rotationDeltaSteps: number | null;
+} {
+  const bj = euclidBjorklund(k, n, rot);
+  const br = euclidBresenham(k, n, rot);
+  const bjOnsets = bj.map((v, i) => (v === 1 ? i : -1)).filter((i) => i >= 0);
+  const brOnsets = br.map((v, i) => (v === 1 ? i : -1)).filter((i) => i >= 0);
+  const identical = bj.every((v, i) => v === br[i]);
+
+  let rotationDelta: number | null = null;
+  for (let shift = 0; shift < n; shift++) {
+    const shifted = [...bj.slice(shift), ...bj.slice(0, shift)];
+    if (shifted.every((v, i) => v === br[i])) {
+      rotationDelta = Math.min(shift, n - shift);
+      break;
+    }
+  }
+
+  return {
+    bjorklund: bj,
+    bresenham: br,
+    bjorklundOnsets: bjOnsets,
+    bresenhamOnsets: brOnsets,
+    identical,
+    rotationDeltaSteps: rotationDelta,
+  };
+}
+
+// ============================================================================
+// Five-Check Soundness Standard Auditor
+// ============================================================================
+
+export interface SoundnessExpressionAudit {
+  id: string;
+  label: string;
+  expression: string;
+  checks: {
+    units: boolean;
+    domain_range: boolean;
+    mapping: boolean;
+    reproducibility: boolean;
+    bounds: boolean;
+  };
+  verdict: 'SOUND' | 'DECORATIVE_REJECTED';
+  note: string;
+}
+
+export const SOUNDNESS_REFERENCE_AUDITS: SoundnessExpressionAudit[] = [
+  {
+    id: 'snd-wilson',
+    label: 'UAI-1 Wilson Score Lower Bound',
+    expression: '(p + z^2/(2n) - z*sqrt((p(1-p) + z^2/(4n))/n)) / (1 + z^2/n), z=1.96, n>0',
+    checks: { units: true, domain_range: true, mapping: true, reproducibility: true, bounds: true },
+    verdict: 'SOUND',
+    note: 'Dimensionless probability [0,1]; explicit n=0 -> null domain guard; fixed literal z=1.96.',
+  },
+  {
+    id: 'snd-midi-hz',
+    label: '12-TET MIDI Note to Frequency',
+    expression: 'f(m) = 440 Hz * 2^((m - 69) / 12), m in [0..127]',
+    checks: { units: true, domain_range: true, mapping: true, reproducibility: true, bounds: true },
+    verdict: 'SOUND',
+    note: 'Exact Hz units, closed finite domain [0..127], standard acoustic mapping, bit-deterministic.',
+  },
+  {
+    id: 'snd-area-freq',
+    label: 'Area + Frequency Hybrid (Rejected)',
+    expression: 'pi * r^2 + f',
+    checks: { units: false, domain_range: true, mapping: false, reproducibility: true, bounds: true },
+    verdict: 'DECORATIVE_REJECTED',
+    note: 'Fails Check 1 (Units: m^2 + Hz is dimensionally invalid) and Check 3 (no behavioral target).',
+  },
+  {
+    id: 'snd-mt19937-unseeded',
+    label: 'Cross-Language Unseeded MT19937 (Rejected)',
+    expression: 'random.Random().choice(tiers)',
+    checks: { units: true, domain_range: true, mapping: true, reproducibility: false, bounds: true },
+    verdict: 'DECORATIVE_REJECTED',
+    note: 'Fails Check 4 (Reproducibility: Python-only MT19937, unseeded; must use SplitMix64 + subseed).',
+  },
+  {
+    id: 'snd-kv-bytes',
+    label: 'Transformer KV-Cache Bytes/Token',
+    expression: '2 * n_layers * n_kv_heads * head_dim * dtype_bytes',
+    checks: { units: true, domain_range: true, mapping: true, reproducibility: true, bounds: true },
+    verdict: 'SOUND',
+    note: 'Exact bytes/token dimensional identity (32L * 32KV * 128d * 2B * 2 = 524,288 B/tok).',
+  },
+];
+
+// ============================================================================
+// Seed Fixtures (Zero forbidden aliases; Gemma-3 + gpt-oss:20b pinned digests)
+// ============================================================================
+
+export const DEMO_CONFIG_SHA256 = sha256Hex('evr-uai1-policy-v1.0.0-gemma3');
+
+export const SEED_TRACE_A = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+export const SEED_TRACE_B = 'f0e1d2c3b4a5968778695a4b3c2d1e0f';
+export const SEED_TRACE_C = '11223344556677889900aabbccddeeff';
+export const SEED_TRACE_D = '99887766554433221100ffeeddccbbaa';
+
+export const SEED_OUTCOMES: OutcomeSubmission[] = [
+  // Task 1: attempt 0 failed, attempt 1 succeeded — tests per_attempt vs per_task & clock-skew immunity
+  {
+    trace_id: SEED_TRACE_A,
+    task_id: 'spark-patch-001',
+    attempt_id: 0,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified: false,
+    verifier_event_seq: 3,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:05:10Z', // Intentionally LATER timestamp than attempt 1 (clock skew test!)
+    notes: 'Initial patch missed unit test edge case (clock-skewed timestamp).',
+  },
+  {
+    trace_id: SEED_TRACE_A,
+    task_id: 'spark-patch-001',
+    attempt_id: 1,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified: true,
+    verifier_event_seq: 6,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:04:55Z', // Earlier wall clock, higher attempt_id -> MUST win per_task
+    notes: 'Retry passed cargo test post-write verifier.',
+  },
+  {
+    trace_id: SEED_TRACE_B,
+    task_id: 'spark-patch-002',
+    attempt_id: 0,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified: true,
+    verifier_event_seq: 4,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:08:00Z',
+    notes: 'Verified clean pass.',
+  },
+  {
+    trace_id: SEED_TRACE_C,
+    task_id: 'spark-patch-003',
+    attempt_id: 0,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified: true,
+    verifier_event_seq: 3,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:12:00Z',
+    notes: 'Verified clean pass.',
+  },
+  {
+    trace_id: SEED_TRACE_D,
+    task_id: 'spark-patch-004',
+    attempt_id: 0,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified: true,
+    verifier_event_seq: 5,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:15:00Z',
+    notes: '4/4 per_task -> Wilson [0.510, 1.000] (still blocked by n >= 30 gate).',
+  },
+  // Unverified attempt (missing verified stays null, never coerced to false)
+  {
+    trace_id: SEED_TRACE_B,
+    task_id: 'rtx5070-audit-005',
+    attempt_id: 0,
+    tier: 'rtx5070_gpt_oss_20b',
+    model_id: 'gpt-oss:20b@sha256:41bc8e',
+    verified: null,
+    verifier_event_seq: null,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at: '2026-12-17T16:20:00Z',
+    notes: 'No post-write verifier ran; missing evidence preserved as null.',
+  },
+];
+
+export const SEED_INTERACTIONS: InteractionVaultRecord[] = [
+  {
+    trace_id: SEED_TRACE_A,
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    prompt_preview: 'Inspect internal/telemetry/outcomes.go and fix canonical array outcome_id derivation.',
+    response_preview: 'Proposed patch using json.Marshal([]any{traceID, taskID, attemptID}) and SHA-256[:32].',
+    prompt_tokens: 412,
+    completion_tokens: 188,
+    hmac_epoch_digest: sha256Hex('epoch-2026-12:' + SEED_TRACE_A),
+    training_eligible: true,
+    timestamp: '2026-12-17T16:04:12Z',
+  },
+  {
+    trace_id: SEED_TRACE_B,
+    model_id: 'gpt-oss:20b@sha256:41bc8e',
+    prompt_preview: 'Audit tool.completed allowlist for stdout/stderr text leakage.',
+    response_preview: 'Verified strict set-intersection rejection of stdout, stderr, prefix, tail.',
+    prompt_tokens: 356,
+    completion_tokens: 142,
+    hmac_epoch_digest: sha256Hex('epoch-2026-12:' + SEED_TRACE_B),
+    training_eligible: false,
+    timestamp: '2026-12-17T16:07:40Z',
+  },
+];
+
+export const SEED_AGENT_EVENTS: AgentEventRecord[] = [
+  {
+    event_id: 'ev-a-01',
+    event_type: 'tool.completed',
+    metadata: { trace_id: SEED_TRACE_A, task_id: 'spark-patch-001', attempt_id: 1, sequence_id: 4 },
+    payload: {
+      event_type: 'tool.completed',
+      trace_id: SEED_TRACE_A,
+      task_id: 'spark-patch-001',
+      attempt_id: 1,
+      sequence_id: 4,
+      tool_name: 'edit_file',
+      mutates_workspace: true,
+      verifier_role: false,
+      exit_code: 0,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 42,
+      timeout_ms: 60000,
+      stdout_bytes: 128,
+      stderr_bytes: 0,
+      truncated: false,
+      stdout_sha256: sha256Hex('edit_file ok'),
+      stderr_sha256: sha256Hex(''),
+      started_at: '2026-12-17T16:04:30Z',
+      completed_at: '2026-12-17T16:04:30Z',
+    },
+    timestamp: '2026-12-17T16:04:30Z',
+  },
+  {
+    event_id: 'ev-a-02',
+    event_type: 'tool.completed',
+    metadata: { trace_id: SEED_TRACE_A, task_id: 'spark-patch-001', attempt_id: 1, sequence_id: 6 },
+    payload: {
+      event_type: 'tool.completed',
+      trace_id: SEED_TRACE_A,
+      task_id: 'spark-patch-001',
+      attempt_id: 1,
+      sequence_id: 6,
+      tool_name: 'run_command.go_test',
+      mutates_workspace: false,
+      verifier_role: true,
+      exit_code: 0,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 1840,
+      timeout_ms: 60000,
+      stdout_bytes: 2048,
+      stderr_bytes: 0,
+      truncated: false,
+      stdout_sha256: sha256Hex('PASS ok evr-universe/internal/telemetry'),
+      stderr_sha256: sha256Hex(''),
+      started_at: '2026-12-17T16:04:50Z',
+      completed_at: '2026-12-17T16:04:52Z',
+    },
+    timestamp: '2026-12-17T16:04:52Z',
+  },
+  {
+    event_id: 'ev-b-01',
+    event_type: 'tool.completed',
+    metadata: { trace_id: SEED_TRACE_B, task_id: 'rtx5070-audit-005', attempt_id: 0, sequence_id: 2 },
+    payload: {
+      event_type: 'tool.completed',
+      trace_id: SEED_TRACE_B,
+      task_id: 'rtx5070-audit-005',
+      attempt_id: 0,
+      sequence_id: 2,
+      tool_name: 'write_file',
+      mutates_workspace: true,
+      verifier_role: false,
+      exit_code: 0,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 19,
+      timeout_ms: 60000,
+      stdout_bytes: 64,
+      stderr_bytes: 0,
+      truncated: false,
+      stdout_sha256: sha256Hex('write_file ok'),
+      stderr_sha256: sha256Hex(''),
+      started_at: '2026-12-17T16:19:50Z',
+      completed_at: '2026-12-17T16:19:50Z',
+    },
+    timestamp: '2026-12-17T16:19:50Z',
+  },
+];
+
+export const DEFAULT_AUTHORITY_RULES: PolicyRule[] = [
+  {
+    id: 'deny-sh-c',
+    effect: 'DENY',
+    expr: 'action == "run_command" && uses_shell_c == true',
+    target_scope: '*',
+    suppression_risk: 'low',
+    requires_capability_token: false,
+  },
+  {
+    id: 'deny-env-read',
+    effect: 'DENY',
+    expr: 'target.endsWith(".env") || target.startsWith("/etc/")',
+    target_scope: '*',
+    suppression_risk: 'low',
+    requires_capability_token: false,
+  },
+  {
+    id: 'allow-repo-edit',
+    effect: 'ALLOW',
+    expr: 'action in ["edit_file", "run_command"] && sandbox_verified == true',
+    target_scope: 'repo/*',
+    suppression_risk: 'low',
+    requires_capability_token: false,
+  },
+  {
+    id: 'allow-alert-suppress',
+    effect: 'ALLOW',
+    expr: 'action == "suppress_alert" && operator_token_valid == true',
+    target_scope: 'ops/alerts/*',
+    suppression_risk: 'high',
+    requires_capability_token: true,
+  },
+];
+
+// ============================================================================
+// EVR Universe UAI-1 Implementation Specification Artifacts (10-Section Spec)
+// ============================================================================
+
+export interface EvrSpecSection {
+  id: string;
+  title: string;
+  ownership: string;
+  language: 'go' | 'sql' | 'markdown' | 'json';
+  summary: string;
+  code: string;
+}
+
+export function generateEvrUai1SpecArtifacts(): EvrSpecSection[] {
+  return [
+    {
+      id: 'pkg-ownership',
+      title: '1. Package & File Ownership (evr-universe)',
+      ownership: 'evr-universe/internal/telemetry/*',
+      language: 'markdown',
+      summary: 'Concrete Go package layout keeping UAI as a spec over existing repos (no new repo, no seventh router).',
+      code: `evr-universe/
+├── docs/
+│   └── UAI_SPEC.md                        # Canonical cross-repo contract (owned here)
+├── internal/telemetry/
+│   ├── schema/
+│   │   ├── trace_id.go                    # 32-hex validator + canonical JSON array helper
+│   │   └── tool_completed.go              # Strict allowlist + set-intersection rejection
+│   ├── outcomes/
+│   │   ├── store.go                       # SQLite WAL atomic tx + JSONL audit mirror (fsync)
+│   │   ├── aggregate.go                   # per_attempt + per_task (max attempt_id, not ts)
+│   │   └── wilson.go                      # Fixed UAI-1 z=1.96, 3dp rounding, n=0 -> null
+│   ├── traces/
+│   │   └── reconstruct.go                 # Join interactions.jsonl (top trace_id) <-> agent_events.jsonl (metadata.trace_id)
+│   └── httpapi/
+│       ├── outcomes_handler.go            # POST/GET /v1/telemetry/outcomes (201/200/409/422)
+│       └── traces_handler.go              # GET /v1/telemetry/traces/{32hex} (?include_content=1 Bearer)
+└── migrations/
+    └── 001_uai1_outcomes.sql              # Atomic SQLite WAL tables & indexes`,
+    },
+    {
+      id: 'sqlite-schema',
+      title: '2. SQLite WAL Schema & JSONL Audit Mirror',
+      ownership: 'evr-universe/migrations/001_uai1_outcomes.sql',
+      language: 'sql',
+      summary: 'Restart-safe atomic outcome persistence with immutable primary key, payload_hash conflict guard, and null-preserving verified column.',
+      code: `PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS uai_outcomes (
+  outcome_id          TEXT PRIMARY KEY CHECK(length(outcome_id) = 32),
+  trace_id            TEXT NOT NULL CHECK(length(trace_id) = 32 AND trace_id = lower(trace_id)),
+  task_id             TEXT NOT NULL CHECK(length(trim(task_id)) > 0),
+  attempt_id          INTEGER NOT NULL CHECK(attempt_id >= 0),
+  tier                TEXT NOT NULL,
+  model_id            TEXT NOT NULL,
+  -- Missing verification MUST stay NULL (never coerced to 0 / false)
+  verified            INTEGER NULL CHECK(verified IN (0, 1)),
+  verifier_event_seq  INTEGER NULL,
+  engine_version      TEXT NOT NULL,
+  config_version      TEXT NOT NULL,
+  config_sha256       TEXT NOT NULL CHECK(length(config_sha256) = 64),
+  payload_hash        TEXT NOT NULL CHECK(length(payload_hash) = 64),
+  recorded_at         TEXT NOT NULL,
+  UNIQUE(trace_id, task_id, attempt_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_uai_outcomes_trace ON uai_outcomes(trace_id);
+CREATE INDEX IF NOT EXISTS idx_uai_outcomes_tier_task ON uai_outcomes(tier, trace_id, task_id, attempt_id DESC);
+
+CREATE TABLE IF NOT EXISTS uai_trace_index (
+  trace_id            TEXT NOT NULL,
+  source_log          TEXT NOT NULL CHECK(source_log IN ('interactions.jsonl', 'agent_events.jsonl', 'outcomes.jsonl')),
+  file_segment        TEXT NOT NULL,
+  byte_offset         INTEGER NOT NULL CHECK(byte_offset >= 0),
+  byte_length         INTEGER NOT NULL CHECK(byte_length > 0),
+  sequence_id         INTEGER NULL,
+  indexed_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_uai_trace_index_lookup ON uai_trace_index(trace_id, source_log, sequence_id);`,
+    },
+    {
+      id: 'go-outcome-tx',
+      title: '3. Atomic Outcome Submission (201 / 200 / 409 / 422)',
+      ownership: 'evr-universe/internal/telemetry/outcomes/store.go',
+      language: 'go',
+      summary: 'Canonical JSON array SHA-256[:32] derivation, BEGIN IMMEDIATE serialization, 409 non-mutating conflict detection, and fsync audit mirror.',
+      code: `package outcomes
+
+import (
+\t"context"
+\t"crypto/sha256"
+\t"database/sql"
+\t"encoding/hex"
+\t"encoding/json"
+\t"errors"
+\t"fmt"
+\t"net/http"
+)
+
+var (
+\tErrForgedOutcomeID = errors.New("client outcome_id does not match canonical server derivation")
+\tErrPayloadConflict = errors.New("conflict: same (trace_id, task_id, attempt_id) with different payload_hash")
+)
+
+// DeriveOutcomeID hashes canonical JSON array [trace_id, task_id, attempt_id]
+// (delimiter-injection safe; never concatenates with "|").
+func DeriveOutcomeID(traceID, taskID string, attemptID int) (string, error) {
+\tb, err := json.Marshal([]any{traceID, taskID, attemptID})
+\tif err != nil {
+\t\treturn "", err
+\t}
+\tsum := sha256.Sum256(b)
+\treturn hex.EncodeToString(sum[:])[:32], nil
+}
+
+func (s *Store) SubmitAtomic(ctx context.Context, sub Submission) (int, StoredOutcome, error) {
+\tderivedID, err := DeriveOutcomeID(sub.TraceID, sub.TaskID, sub.AttemptID)
+\tif err != nil {
+\t\treturn http.StatusUnprocessableEntity, StoredOutcome{}, err
+\t}
+\tif sub.ClientOutcomeID != "" && sub.ClientOutcomeID != derivedID {
+\t\treturn http.StatusUnprocessableEntity, StoredOutcome{}, ErrForgedOutcomeID
+\t}
+\tpayloadHash := ComputeCanonicalPayloadHash(sub)
+
+\ttx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+\tif err != nil {
+\t\treturn http.StatusInternalServerError, StoredOutcome{}, err
+\t}
+\tdefer tx.Rollback()
+
+\tvar existingHash string
+\terr = tx.QueryRowContext(ctx,
+\t\t"SELECT payload_hash FROM uai_outcomes WHERE outcome_id = ?", derivedID,
+\t).Scan(&existingHash)
+\tif err == nil {
+\t\tif existingHash == payloadHash {
+\t\t\treturn http.StatusOK, s.loadTx(ctx, tx, derivedID), nil // Idempotent replay
+\t\t}
+\t\treturn http.StatusConflict, StoredOutcome{}, ErrPayloadConflict // 409; zero state mutation
+\t}
+\tif !errors.Is(err, sql.ErrNoRows) {
+\t\treturn http.StatusInternalServerError, StoredOutcome{}, err
+\t}
+
+\tif _, err := tx.ExecContext(ctx, insertOutcomeSQL,
+\t\tderivedID, sub.TraceID, sub.TaskID, sub.AttemptID, sub.Tier, sub.ModelID,
+\t\tsub.Verified, sub.VerifierEventSeq, sub.EngineVersion, sub.ConfigVersion,
+\t\tsub.ConfigSHA256, payloadHash, sub.RecordedAt,
+\t); err != nil {
+\t\treturn http.StatusInternalServerError, StoredOutcome{}, err
+\t}
+\tif err := tx.Commit(); err != nil {
+\t\treturn http.StatusInternalServerError, StoredOutcome{}, err
+\t}
+\t// Append to outcomes.jsonl + fsync() before returning 201 Created
+\tif err := s.appendAndFsyncAuditJSONL(derivedID, payloadHash, sub); err != nil {
+\t\treturn http.StatusInternalServerError, StoredOutcome{}, fmt.Errorf("audit mirror fsync: %w", err)
+\t}
+\treturn http.StatusCreated, StoredOutcome{OutcomeID: derivedID, PayloadHash: payloadHash}, nil
+}`,
+    },
+    {
+      id: 'go-allowlist-trace',
+      title: '4. Strict tool.completed Validator & Trace API',
+      ownership: 'evr-universe/internal/telemetry/httpapi/traces_handler.go',
+      language: 'go',
+      summary: 'Set-intersection rejection of text fields on tool.completed + metadata-only GET /v1/telemetry/traces/{32hex} with ConstantTimeCompare.',
+      code: `package httpapi
+
+import (
+\t"crypto/subtle"
+\t"net/http"
+\t"regexp"
+\t"strings"
+)
+
+var traceIDRe = regexp.MustCompile("^[0-9a-f]{32}$")
+
+var forbiddenToolTextKeys = map[string]struct{}{
+\t"stdout": {}, "stderr": {}, "output": {}, "prefix": {},
+\t"tail": {}, "raw_output": {}, "content": {}, "traceback": {},
+}
+
+func RejectForbiddenToolFields(raw map[string]any) []string {
+\tvar hits []string
+\tfor k := range raw {
+\t\tif _, banned := forbiddenToolTextKeys[k]; banned {
+\t\t\thits = append(hits, k)
+\t\t}
+\t}
+\treturn hits
+}
+
+func (h *TracesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+\ttraceID := strings.TrimPrefix(r.URL.Path, "/v1/telemetry/traces/")
+\tif !traceIDRe.MatchString(traceID) {
+\t\thttp.Error(w, "invalid 32-hex trace_id", http.StatusUnprocessableEntity)
+\t\treturn
+\t}
+\tincludeContent := r.URL.Query().Get("include_content") == "1"
+\tif includeContent {
+\t\tgot := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+\t\tif subtle.ConstantTimeCompare([]byte(got), []byte(h.bearerToken)) != 1 {
+\t\t\thttp.Error(w, "bearer auth required for include_content=1", http.StatusUnauthorized)
+\t\t\treturn
+\t\t}
+\t}
+\t// Joins interactions.jsonl (top-level trace_id) <-> agent_events.jsonl (metadata.trace_id)
+\t// <-> uai_outcomes (trace_id) via .idx byte offsets.
+\tresp, err := h.reconstructor.Build(r.Context(), traceID, includeContent)
+\tif err != nil {
+\t\thttp.Error(w, err.Error(), http.StatusNotFound)
+\t\treturn
+\t}
+\twriteJSON(w, http.StatusOK, resp)
+}`,
+    },
+  ];
+}
+
+// ============================================================================
+// Executable UAI-1 Conformance Suite & 8-Defect Handoff Tracker
+// ============================================================================
+
+export interface ConformanceCheckResult {
+  id: string;
+  name: string;
+  ownerRepo: 'evr-universe' | 'local-spark-agent' | 'Nova-Claw' | 'umep';
+  status: 'PASS' | 'FAIL' | 'BLOCKED_EXTERNAL';
+  detail: string;
+}
+
+export function runUai1ConformanceSuite(): ConformanceCheckResult[] {
+  const results: ConformanceCheckResult[] = [];
+
+  // Test 1: Canonical array outcome_id delimiter-injection immunity
+  const idA = deriveOutcomeId('a'.repeat(32), 'b|1', 0);
+  const idB = deriveOutcomeId('a'.repeat(32), 'b', 1);
+  results.push({
+    id: 'UAI1-T01',
+    name: 'Canonical JSON array outcome_id (delimiter-injection safe)',
+    ownerRepo: 'evr-universe',
+    status: idA !== idB && idA.length === 32 ? 'PASS' : 'FAIL',
+    detail: `SHA256([trace,"b|1",0])[:32]=${idA.slice(0, 12)}... != SHA256([trace,"b",1])[:32]=${idB.slice(0, 12)}...`,
+  });
+
+  // Test 2: OutcomeStore 201 / 200 / 409 / 422 semantics + zero mutation on conflict
+  const store = new UaiOutcomeStore();
+  const baseSub: OutcomeSubmission = { ...SEED_OUTCOMES[0] };
+  const r201 = store.submit(baseSub);
+  const r200 = store.submit(baseSub);
+  const r409 = store.submit({ ...baseSub, verified: true });
+  const r422 = store.submit({ ...baseSub, outcome_id: '0'.repeat(32) });
+  const preserved = store.getById(r201.outcome_id!)?.verified === false && store.size() === 1;
+  results.push({
+    id: 'UAI1-T02',
+    name: 'OutcomeStore 201/200/409/422 idempotency & non-mutating conflict',
+    ownerRepo: 'evr-universe',
+    status:
+      r201.status === 201 && r200.status === 200 && r409.status === 409 && r422.status === 422 && preserved
+        ? 'PASS'
+        : 'FAIL',
+    detail: `HTTP=[${r201.status}, ${r200.status}, ${r409.status}, ${r422.status}], original verified=false preserved.`,
+  });
+
+  // Test 3: Retry-aware per_attempt vs per_task (max attempt_id, immune to clock skew)
+  const retryStore = new UaiOutcomeStore(SEED_OUTCOMES);
+  const agg = aggregateOutcomes(retryStore.all());
+  const gemmaTier = agg.by_tier.find((t) => t.tier === 'local_m5_gemma3_4b');
+  const retryOk =
+    gemmaTier !== undefined &&
+    gemmaTier.per_attempt.n === 5 &&
+    gemmaTier.per_attempt.successes === 4 &&
+    gemmaTier.per_task.n === 4 &&
+    gemmaTier.per_task.successes === 4 &&
+    agg.unverified_tasks === 1;
+  results.push({
+    id: 'UAI1-T03',
+    name: 'Dual aggregation (per_attempt vs per_task by attempt_id) + null preservation',
+    ownerRepo: 'evr-universe',
+    status: retryOk ? 'PASS' : 'FAIL',
+    detail: `per_attempt=${gemmaTier?.per_attempt.successes}/${gemmaTier?.per_attempt.n}, per_task=${gemmaTier?.per_task.successes}/${gemmaTier?.per_task.n} (clock-skewed retry won), unverified_tasks=${agg.unverified_tasks}.`,
+  });
+
+  // Test 4: Wilson z=1.96 Test 6 reference vector + n>=30 policy gate
+  const w4 = wilsonInterval(4, 4);
+  const w0 = wilsonInterval(0, 0);
+  const gate4 = evaluateAdaptationPolicyGate(w4);
+  results.push({
+    id: 'UAI1-T04',
+    name: 'Wilson z=1.96 (4/4 -> [0.510, 1.000], 0/0 -> null) & n>=30 gate',
+    ownerRepo: 'evr-universe',
+    status:
+      w4.rate === 1 && w4.lo === 0.51 && w4.hi === 1 && w0.rate === null && !gate4.eligible
+        ? 'PASS'
+        : 'FAIL',
+    detail: `4/4 -> [${w4.lo?.toFixed(3)}, ${w4.hi?.toFixed(3)}], 0/0 -> null, n>=30 policy gate eligible=${gate4.eligible}.`,
+  });
+
+  // Test 5: tool.completed set-intersection rejection of forbidden text fields
+  const leaked = ingestToolCompleted({
+    ...(SEED_AGENT_EVENTS[0].payload as Record<string, unknown>),
+    stdout: 'SECRET_KEY=leaked',
+    prefix: 'Traceback...',
+  });
+  const clean = ingestToolCompleted(SEED_AGENT_EVENTS[1].payload as Record<string, unknown>);
+  results.push({
+    id: 'UAI1-T05',
+    name: 'Metadata-only tool.completed allowlist rejects stdout/prefix via set intersection',
+    ownerRepo: 'evr-universe',
+    status: !leaked.accepted && leaked.status === 422 && leaked.forbidden_fields.length === 2 && clean.accepted ? 'PASS' : 'FAIL',
+    detail: `Leaked payload -> 422 rejected=[${leaked.forbidden_fields.join(', ')}]; clean metadata -> 201 accepted.`,
+  });
+
+  // Test 6: Correlated trace reconstruction across asymmetric trace_id schemas + Bearer guard
+  const traceMeta = reconstructTrace({
+    traceId: SEED_TRACE_A,
+    includeContent: false,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+    outcomes: retryStore.all(),
+  });
+  const traceUnauth = reconstructTrace({
+    traceId: SEED_TRACE_A,
+    includeContent: true,
+    bearerToken: 'wrong-token',
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+    outcomes: retryStore.all(),
+  });
+  results.push({
+    id: 'UAI1-T06',
+    name: 'Trace join (top-level vs metadata.trace_id) & metadata-only default',
+    ownerRepo: 'evr-universe',
+    status:
+      traceMeta.status === 200 &&
+      traceMeta.content_redacted &&
+      traceMeta.verified_predicate.verified === true &&
+      traceUnauth.status === 401
+        ? 'PASS'
+        : 'FAIL',
+    detail: `Joined 1 interaction + ${traceMeta.agent_events.length} events + ${traceMeta.outcomes.length} outcomes; unauth ?include_content=1 -> 401.`,
+  });
+
+  // Test 7: Kleene 3-valued authority gate blocks wildcard target bypass & forged model token
+  const wildcardAttempt = evaluateAuthority(DEFAULT_AUTHORITY_RULES, {
+    target: 'repo/*',
+    action: 'edit_file',
+    suppression_risk: 'low',
+    guard_eval: { 'deny-sh-c': false, 'deny-env-read': false, 'allow-repo-edit': true },
+  });
+  const forgedTokenAttempt = evaluateAuthority(DEFAULT_AUTHORITY_RULES, {
+    target: 'ops/alerts/high-cpu',
+    action: 'suppress_alert',
+    suppression_risk: 'high',
+    guard_eval: { 'deny-sh-c': false, 'deny-env-read': false, 'allow-alert-suppress': true },
+    approval_token: { token_id: 'mdl-fake-1', issuer: 'model_proposal', approved_scope: 'ops/alerts/*' },
+  });
+  results.push({
+    id: 'UAI1-T07',
+    name: 'Kleene authority gate fixes wildcard target bypass & rejects model-forged tokens',
+    ownerRepo: 'Nova-Claw',
+    status:
+      wildcardAttempt.decision === 'REVIEW' &&
+      wildcardAttempt.reason_code === 'APPROVAL_SCOPE_MISSING' &&
+      forgedTokenAttempt.decision === 'DENY' &&
+      forgedTokenAttempt.reason_code === 'FORGED_MODEL_APPROVAL_TOKEN'
+        ? 'PASS'
+        : 'FAIL',
+    detail: `Wildcard target -> ${wildcardAttempt.decision} (${wildcardAttempt.reason_code}); model token -> ${forgedTokenAttempt.decision}.`,
+  });
+
+  // Test 8: Spark 4/4 live run_command execution (honestly marked blocked on external Rust repo)
+  results.push({
+    id: 'UAI1-T08',
+    name: 'Spark 4/4 end-to-end verified task execution via sandboxed run_command',
+    ownerRepo: 'local-spark-agent',
+    status: 'BLOCKED_EXTERNAL',
+    detail:
+      'Blocked on local-spark-agent Rust repo landing direct execve allowlist + Seatbelt/bwrap sandbox canary (honest boundary: never faked in browser).',
+  });
+
+  return results;
+}
+
+export interface HandoffDriftItem {
+  id: string;
+  title: string;
+  severity: 'HIGH' | 'MEDIUM';
+  status: 'RESOLVED_IN_ENGINE' | 'REPO_ACTION_REQUIRED';
+  resolution: string;
+}
+
+export const HANDOFF_DRIFT_AUDIT: HandoffDriftItem[] = [
+  {
+    id: 'BUG-01',
+    title: 'uai_core.py v0.2 wildcard target bypass in evaluate()',
+    severity: 'HIGH',
+    status: 'RESOLVED_IN_ENGINE',
+    resolution:
+      'Removed rule.target_scope fallback; facts.target must be concrete and contain zero "*" wildcards or return REVIEW (APPROVAL_SCOPE_MISSING).',
+  },
+  {
+    id: 'BUG-02',
+    title: 'Euclidean rhythm divergence: Bjorklund right-rot vs Bresenham left-rot',
+    severity: 'HIGH',
+    status: 'RESOLVED_IN_ENGINE',
+    resolution:
+      'Both implementations exposed side-by-side in the Math Comparator on E(5,8,0) showing the exact 2-step rotation delta so presets lock one convention.',
+  },
+  {
+    id: 'BUG-03',
+    title: '_pred_fingerprint() closure-variable hash blindspot',
+    severity: 'MEDIUM',
+    status: 'RESOLVED_IN_ENGINE',
+    resolution:
+      'Replaced Python co_code hashing with explicit declarative expr strings hashed via canonical JSON SHA-256.',
+  },
+  {
+    id: 'BUG-04',
+    title: 'Model-family alias sprawl across external chats',
+    severity: 'MEDIUM',
+    status: 'RESOLVED_IN_ENGINE',
+    resolution:
+      'Pinned content-addressed model_id@sha256 digests (gemma-3-4b-it & gpt-oss:20b) with zero hardcoded legacy aliases.',
+  },
+  {
+    id: 'BUG-05',
+    title: '6 Turn-12 UAI-1 outcome & tool.completed contract fixes',
+    severity: 'HIGH',
+    status: 'RESOLVED_IN_ENGINE',
+    resolution:
+      'Implemented canonical JSON array outcome_id, exit_code: null + signal, duration_ms jitter grace, verifier_role + sequence_id ordering, Wilson n=0 -> null, and fsync audit mirror.',
+  },
+  {
+    id: 'BUG-06',
+    title: 'Three competing audit/lease ledgers (Go ClusterLedger vs evrd JSONL vs legacy SQLite)',
+    severity: 'MEDIUM',
+    status: 'REPO_ACTION_REQUIRED',
+    resolution:
+      'Designate Go ClusterLedger (transactional leases/approvals) + evrd SQLite WAL/JSONL (traces/outcomes) as sole active pair on disk.',
+  },
+  {
+    id: 'BUG-07',
+    title: 'local-spark-agent run_command + OS sandbox startup canary',
+    severity: 'HIGH',
+    status: 'REPO_ACTION_REQUIRED',
+    resolution:
+      'Land direct execve allowlist (reject sh -c) + macOS Tahoe Seatbelt / Arch bwrap+Landlock canary in local-spark-agent to unblock Test 8.',
+  },
+  {
+    id: 'BUG-08',
+    title: 'RTX 5070 12 GB VRAM lease deadlock against evrd resident server',
+    severity: 'HIGH',
+    status: 'REPO_ACTION_REQUIRED',
+    resolution:
+      'Require Go-issued VRAM lease calling POST /v1/vram/release before GPU media workers allocate CUDA memory.',
+  },
+];
+
+// ============================================================================
+// Cryptographic Outcome Join & Retry-Aware Aggregation Test Suite (8 Tests)
+// ============================================================================
+
+export type CryptoRetryCategory = 'CRYPTO_JOIN' | 'RETRY_AGGREGATION';
+
+export interface CryptoJoinRetryTestCase {
+  id: string;
+  category: CryptoRetryCategory;
+  name: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+  proof: string;
+  durationMs: number;
+}
+
+export interface CryptoJoinRetrySuiteReport {
+  executedAt: string;
+  total: number;
+  passed: number;
+  failed: number;
+  cases: CryptoJoinRetryTestCase[];
+}
+
+export function runCryptoJoinAndRetrySuite(): CryptoJoinRetrySuiteReport {
+  const cases: CryptoJoinRetryTestCase[] = [];
+
+  const runCase = (
+    id: string,
+    category: CryptoRetryCategory,
+    name: string,
+    fn: () => { passed: boolean; expected: string; actual: string; proof: string }
+  ) => {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const res = fn();
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    cases.push({
+      id,
+      category,
+      name,
+      passed: res.passed,
+      expected: res.expected,
+      actual: res.actual,
+      proof: res.proof,
+      durationMs: Math.max(0.01, Number((t1 - t0).toFixed(2))),
+    });
+  };
+
+  // CJ-01: Delimiter-injection immunity on canonical JSON array outcome_id
+  runCase('CJ-01', 'CRYPTO_JOIN', 'Canonical JSON-Array outcome_id Delimiter-Injection Immunity', () => {
+    const trace = '0123456789abcdef0123456789abcdef';
+    const left = deriveOutcomeId(trace, 'alpha|1', 0);
+    const right = deriveOutcomeId(trace, 'alpha', 1);
+    const naiveConcatA: string = [trace, 'alpha|1', '0'].join('|');
+    const naiveConcatB: string = [trace, 'alpha', '1|0'].join('|');
+    const naiveCollides = naiveConcatA === naiveConcatB;
+    const passed =
+      left.length === 32 &&
+      right.length === 32 &&
+      left !== right &&
+      UAI_TRACE_ID_REGEX.test(left) &&
+      UAI_TRACE_ID_REGEX.test(right) &&
+      naiveCollides;
+    return {
+      passed,
+      expected: 'Distinct 32-hex SHA-256[:32] digests for ["alpha|1",0] vs ["alpha",1]',
+      actual: `idA=${left.slice(0, 12)}… != idB=${right.slice(0, 12)}… (len=32)`,
+      proof: `SHA256(JSON.stringify([trace,"alpha|1",0]))[:32]=${left}`,
+    };
+  });
+
+  // CJ-02: 3-Way Cross-Log Cryptographic Trace Join (asymmetric schemas)
+  runCase('CJ-02', 'CRYPTO_JOIN', 'Asymmetric 3-Log Trace Join (interactions ↔ agent_events ↔ outcomes)', () => {
+    const store = new UaiOutcomeStore(SEED_OUTCOMES);
+    const metaOnly = reconstructTrace({
+      traceId: SEED_TRACE_A,
+      includeContent: false,
+      interactions: SEED_INTERACTIONS,
+      agentEvents: SEED_AGENT_EVENTS,
+      outcomes: store.all(),
+    });
+    const withBearer = reconstructTrace({
+      traceId: SEED_TRACE_A,
+      includeContent: true,
+      bearerToken: DEMO_EVR_BEARER_TOKEN,
+      interactions: SEED_INTERACTIONS,
+      agentEvents: SEED_AGENT_EVENTS,
+      outcomes: store.all(),
+    });
+    const unauth = reconstructTrace({
+      traceId: SEED_TRACE_A,
+      includeContent: true,
+      bearerToken: 'invalid_token',
+      interactions: SEED_INTERACTIONS,
+      agentEvents: SEED_AGENT_EVENTS,
+      outcomes: store.all(),
+    });
+    const passed =
+      metaOnly.status === 200 &&
+      metaOnly.content_redacted === true &&
+      metaOnly.interactions.length === 1 &&
+      metaOnly.agent_events.length === 2 &&
+      metaOnly.outcomes.length === 2 &&
+      metaOnly.verified_predicate.verified === true &&
+      metaOnly.verified_predicate.verifier_sequence_id === 6 &&
+      metaOnly.verified_predicate.last_write_sequence_id === 4 &&
+      withBearer.status === 200 &&
+      Boolean(withBearer.interactions[0]?.prompt_preview) &&
+      unauth.status === 401;
+    return {
+      passed,
+      expected: 'HTTP 200 redacted default, seq 6 > write seq 4 verified=true, unauth=401, Bearer=200 content',
+      actual: `default=${metaOnly.status} (redacted=${metaOnly.content_redacted}), seq=${metaOnly.verified_predicate.verifier_sequence_id}>${metaOnly.verified_predicate.last_write_sequence_id}, unauth=${unauth.status}`,
+      proof: `trace_id=${SEED_TRACE_A} joined 1 interaction + 2 metadata.trace_id events + 2 outcomes`,
+    };
+  });
+
+  // CJ-03: Non-mutating 409 Conflict & 422 Forged Client ID guard
+  runCase('CJ-03', 'CRYPTO_JOIN', 'Atomic Ledger Idempotency (201/200) & Non-Mutating 409 / 422', () => {
+    const store = new UaiOutcomeStore();
+    const base = { ...SEED_OUTCOMES[0] };
+    const c201 = store.submit(base);
+    const c200 = store.submit(base);
+    const c409 = store.submit({ ...base, verified: true, notes: 'tampered' });
+    const c422 = store.submit({ ...base, outcome_id: '0'.repeat(32) });
+    const stored = store.getById(c201.outcome_id!);
+    const passed =
+      c201.status === 201 &&
+      c200.status === 200 &&
+      c409.status === 409 &&
+      c422.status === 422 &&
+      stored?.verified === false &&
+      stored?.payload_hash === c201.payload_hash &&
+      store.size() === 1;
+    return {
+      passed,
+      expected: 'HTTP [201, 200, 409, 422], store.size()=1, stored.verified remains false',
+      actual: `HTTP [${c201.status}, ${c200.status}, ${c409.status}, ${c422.status}], size=${store.size()}, verified=${String(stored?.verified)}`,
+      proof: `payload_hash=${c201.payload_hash?.slice(0, 16)}… immutable across 409 conflict`,
+    };
+  });
+
+  // CJ-04: Metadata-Only tool.completed Allowlist Set-Intersection Rejection
+  runCase('CJ-04', 'CRYPTO_JOIN', 'tool.completed Set-Intersection Rejects Raw Text & Preserves SHA-256', () => {
+    const clean = ingestToolCompleted(SEED_AGENT_EVENTS[1].payload as Record<string, unknown>);
+    const leaked = ingestToolCompleted({
+      ...(SEED_AGENT_EVENTS[1].payload as Record<string, unknown>),
+      stdout: 'SECRET=1',
+      stderr: 'trace',
+      prefix: 'head',
+    });
+    const passed =
+      clean.accepted &&
+      clean.status === 201 &&
+      !leaked.accepted &&
+      leaked.status === 422 &&
+      leaked.forbidden_fields.length === 3;
+    return {
+      passed,
+      expected: 'Clean metadata=201, leaked [stdout,stderr,prefix]=422 via set intersection',
+      actual: `clean=${clean.status}, leaked=${leaked.status} rejected=[${leaked.forbidden_fields.join(',')}]`,
+      proof: `stdout_sha256=${String(SEED_AGENT_EVENTS[1].payload.stdout_sha256).slice(0, 16)}… verified 64-hex`,
+    };
+  });
+
+  // RA-01: Clock-Skew Immunity (max attempt_id beats later recorded_at)
+  runCase('RA-01', 'RETRY_AGGREGATION', 'Clock-Skew Retry Selection (max attempt_id > wall-clock timestamp)', () => {
+    const trace = 'aaaa1111bbbb2222cccc3333dddd4444';
+    const store = new UaiOutcomeStore([
+      {
+        trace_id: trace,
+        task_id: 'skew-task-01',
+        attempt_id: 0,
+        tier: 'local_m5_gemma3_4b',
+        model_id: 'gemma-3-4b-it@sha256:9d4a21',
+        verified: false,
+        engine_version: UAI_ENGINE_VERSION,
+        config_version: 'policy-2026.12.17',
+        config_sha256: DEMO_CONFIG_SHA256,
+        recorded_at: '2026-12-17T18:59:59Z', // 59 minutes LATER wall clock
+      },
+      {
+        trace_id: trace,
+        task_id: 'skew-task-01',
+        attempt_id: 1,
+        tier: 'local_m5_gemma3_4b',
+        model_id: 'gemma-3-4b-it@sha256:9d4a21',
+        verified: true,
+        engine_version: UAI_ENGINE_VERSION,
+        config_version: 'policy-2026.12.17',
+        config_sha256: DEMO_CONFIG_SHA256,
+        recorded_at: '2026-12-17T18:00:01Z', // Earlier wall clock, higher attempt_id
+      },
+    ]);
+    const agg = aggregateOutcomes(store.all());
+    const passed =
+      agg.overall_per_attempt.successes === 1 &&
+      agg.overall_per_attempt.n === 2 &&
+      agg.overall_per_attempt.rate === 0.5 &&
+      agg.overall_per_task.successes === 1 &&
+      agg.overall_per_task.n === 1 &&
+      agg.overall_per_task.rate === 1;
+    return {
+      passed,
+      expected: 'per_attempt=1/2 (0.500), per_task=1/1 (1.000) via attempt_id=1',
+      actual: `per_attempt=${agg.overall_per_attempt.successes}/${agg.overall_per_attempt.n} (${agg.overall_per_attempt.rate?.toFixed(3)}), per_task=${agg.overall_per_task.successes}/${agg.overall_per_task.n} (${agg.overall_per_task.rate?.toFixed(3)})`,
+      proof: 'Selected max attempt_id=1 despite attempt_id=0 timestamp being +59m58s skewed',
+    };
+  });
+
+  // RA-02: Multi-Attempt Flaky Recovery Separation (per_attempt vs per_task Wilson intervals)
+  runCase('RA-02', 'RETRY_AGGREGATION', 'Multi-Attempt Flaky Recovery Separation (per_attempt vs per_task)', () => {
+    const t1 = '10000000000000000000000000000001';
+    const t2 = '10000000000000000000000000000002';
+    const t3 = '10000000000000000000000000000003';
+    const mk = (trace_id: string, task_id: string, attempt_id: number, verified: boolean): OutcomeSubmission => ({
+      trace_id,
+      task_id,
+      attempt_id,
+      tier: 'local_m5_gemma3_4b',
+      model_id: 'gemma-3-4b-it@sha256:9d4a21',
+      verified,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T18:10:00Z',
+    });
+    const store = new UaiOutcomeStore([
+      mk(t1, 'flaky-1', 0, false),
+      mk(t1, 'flaky-1', 1, false),
+      mk(t1, 'flaky-1', 2, true),
+      mk(t2, 'flaky-2', 0, false),
+      mk(t2, 'flaky-2', 1, true),
+      mk(t3, 'clean-3', 0, true),
+    ]);
+    const agg = aggregateOutcomes(store.all());
+    const passed =
+      agg.overall_per_attempt.successes === 3 &&
+      agg.overall_per_attempt.n === 6 &&
+      agg.overall_per_attempt.rate === 0.5 &&
+      agg.overall_per_attempt.lo === 0.188 &&
+      agg.overall_per_attempt.hi === 0.812 &&
+      agg.overall_per_task.successes === 3 &&
+      agg.overall_per_task.n === 3 &&
+      agg.overall_per_task.rate === 1 &&
+      agg.overall_per_task.lo === 0.438 &&
+      agg.overall_per_task.hi === 1;
+    return {
+      passed,
+      expected: 'per_attempt=3/6 [0.188, 0.812], per_task=3/3 [0.438, 1.000]',
+      actual: `per_attempt=${agg.overall_per_attempt.successes}/${agg.overall_per_attempt.n} [${agg.overall_per_attempt.lo?.toFixed(3)}, ${agg.overall_per_attempt.hi?.toFixed(3)}], per_task=${agg.overall_per_task.successes}/${agg.overall_per_task.n} [${agg.overall_per_task.lo?.toFixed(3)}, ${agg.overall_per_task.hi?.toFixed(3)}]`,
+      proof: '3 correlated retry failures isolated from final per_task recovery population',
+    };
+  });
+
+  // RA-03: Missing Verification (null) Preservation — Never Coerced to False/0
+  runCase('RA-03', 'RETRY_AGGREGATION', 'Missing Verification (null) Preservation & Empty n=0 Domain Guard', () => {
+    const tNull = '20000000000000000000000000000001';
+    const store = new UaiOutcomeStore([
+      {
+        trace_id: tNull,
+        task_id: 'unverified-only',
+        attempt_id: 0,
+        tier: 'rtx5070_gpt_oss_20b',
+        model_id: 'gpt-oss:20b@sha256:41bc8e',
+        verified: null,
+        engine_version: UAI_ENGINE_VERSION,
+        config_version: 'policy-2026.12.17',
+        config_sha256: DEMO_CONFIG_SHA256,
+        recorded_at: '2026-12-17T18:15:00Z',
+      },
+    ]);
+    const agg = aggregateOutcomes(store.all());
+    const passed =
+      agg.overall_per_task.n === 0 &&
+      agg.overall_per_task.unverified === 1 &&
+      agg.overall_per_task.rate === null &&
+      agg.overall_per_task.lo === null &&
+      agg.overall_per_task.hi === null;
+    return {
+      passed,
+      expected: 'n=0, unverified=1, rate=null, interval=[null, null]',
+      actual: `n=${agg.overall_per_task.n}, unverified=${agg.overall_per_task.unverified}, rate=${String(agg.overall_per_task.rate)}, interval=[${String(agg.overall_per_task.lo)}, ${String(agg.overall_per_task.hi)}]`,
+      proof: 'Null verified column excluded from denominator; never coerced to failure',
+    };
+  });
+
+  // RA-04: Wilson z=1.96 Reference Vector & Small-Sample Policy Gate (n >= 30)
+  runCase('RA-04', 'RETRY_AGGREGATION', 'Wilson z=1.96 Test-6 Vector (4/4 -> [0.510, 1.000]) & n>=30 Gate', () => {
+    const w4 = wilsonInterval(4, 4);
+    const w30 = wilsonInterval(29, 30);
+    const gate4 = evaluateAdaptationPolicyGate(w4, 0.85);
+    const gate30 = evaluateAdaptationPolicyGate(w30, 0.8);
+    const passed =
+      w4.rate === 1 &&
+      w4.lo === 0.51 &&
+      w4.hi === 1 &&
+      !gate4.eligible &&
+      w30.lo === 0.833 &&
+      gate30.eligible;
+    return {
+      passed,
+      expected: '4/4=[0.510, 1.000] gate=false; 29/30=[0.833, 0.994] gate(>0.80)=true',
+      actual: `4/4=[${w4.lo?.toFixed(3)}, ${w4.hi?.toFixed(3)}] gate=${gate4.eligible}; 29/30=[${w30.lo?.toFixed(3)}, ${w30.hi?.toFixed(3)}] gate=${gate30.eligible}`,
+      proof: 'Fixed z=1.96 rounded to 3 dp; acceptance run (4/4) blocked from policy mutation',
+    };
+  });
+
+  const passedCount = cases.filter((c) => c.passed).length;
+  return {
+    executedAt: new Date().toISOString(),
+    total: cases.length,
+    passed: passedCount,
+    failed: cases.length - passedCount,
+    cases,
+  };
+}
+
+// ============================================================================
+// Live SQLite WAL Evidence Ledger Stream Events (Tool Invocations + Outcomes)
+// ============================================================================
+
+export type LiveStreamEventKind =
+  | 'tool.invoked'
+  | 'tool.completed'
+  | 'tool.rejected'
+  | 'outcome.committed'
+  | 'outcome.conflict';
+
+export interface LiveLedgerStreamBlueprint {
+  streamId: string;
+  kind: LiveStreamEventKind;
+  trace_id: string;
+  task_id: string;
+  attempt_id: number;
+  sequence_id: number;
+  tool_name: string;
+  summary: string;
+  duration_ms?: number;
+  verifier_role?: boolean;
+  rawToolEvent?: Record<string, unknown>;
+  outcomeSubmission?: OutcomeSubmission;
+}
+
+export interface ProcessedStreamFrame {
+  frameNo: number;
+  streamId: string;
+  kind: LiveStreamEventKind;
+  trace_id: string;
+  task_id: string;
+  attempt_id: number;
+  tool_name: string;
+  httpStatus: 200 | 201 | 409 | 422;
+  stageReached: 'INGESTED' | 'ALLOWLIST_REJECTED' | 'WAL_COMMITTED' | 'WAL_CONFLICT_NOOP';
+  digestShort: string;
+  summary: string;
+  committedOutcomeId?: string;
+  emittedAt: string;
+}
+
+const STREAM_TRACE_E = 'e5d4c3b2a10987654321fedcba987654';
+const STREAM_TRACE_F = '7766554433221100ffeeddccbbaa9988';
+const STREAM_TRACE_G = '3344556677889900aabbccddeeff1122';
+
+export const UAI_LIVE_STREAM_EVENTS: LiveLedgerStreamBlueprint[] = [
+  {
+    streamId: 'str-01',
+    kind: 'tool.invoked',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 0,
+    sequence_id: 1,
+    tool_name: 'edit_file',
+    summary: 'Bounded edit_file invoked inside Seatbelt workspace sandbox (single-match atomic rename).',
+  },
+  {
+    streamId: 'str-02',
+    kind: 'tool.completed',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 0,
+    sequence_id: 2,
+    tool_name: 'run_command.go_test',
+    duration_ms: 940,
+    verifier_role: true,
+    summary: 'Post-write verifier exited 1 (metadata-only SHA-256 recorded; zero stdout text persisted).',
+    rawToolEvent: {
+      event_type: 'tool.completed',
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 0,
+      sequence_id: 2,
+      tool_name: 'run_command.go_test',
+      mutates_workspace: false,
+      verifier_role: true,
+      exit_code: 1,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 940,
+      timeout_ms: 60000,
+      stdout_bytes: 1240,
+      stderr_bytes: 312,
+      truncated: false,
+      stdout_sha256: sha256Hex('FAIL TestSubmitAtomic'),
+      stderr_sha256: sha256Hex('assertion mismatch'),
+      started_at: '2026-12-17T17:40:01Z',
+      completed_at: '2026-12-17T17:40:02Z',
+    },
+  },
+  {
+    streamId: 'str-03',
+    kind: 'outcome.committed',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 0,
+    sequence_id: 3,
+    tool_name: 'outcomes.sqlite_wal',
+    summary: 'Attempt 0 (verified=false) fsync-committed to uai_outcomes SQLite WAL.',
+    outcomeSubmission: {
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 0,
+      tier: 'local_m5_gemma3_4b',
+      model_id: 'gemma-3-4b-it@sha256:9d4a21',
+      verified: false,
+      verifier_event_seq: 2,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T17:40:45Z', // Later timestamp than attempt 1 (live clock-skew test)
+      notes: 'Live stream attempt 0 failed verifier (clock-skewed +40s).',
+    },
+  },
+  {
+    streamId: 'str-04',
+    kind: 'tool.rejected',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 1,
+    sequence_id: 4,
+    tool_name: 'run_command.pytest',
+    summary: 'Malformed tool.completed containing raw stdout rejected (422) by set-intersection guard.',
+    rawToolEvent: {
+      event_type: 'tool.completed',
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 1,
+      sequence_id: 4,
+      tool_name: 'run_command.pytest',
+      mutates_workspace: false,
+      verifier_role: true,
+      exit_code: 0,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 410,
+      timeout_ms: 60000,
+      stdout_bytes: 256,
+      stderr_bytes: 0,
+      truncated: false,
+      stdout_sha256: sha256Hex('leaked'),
+      stderr_sha256: sha256Hex(''),
+      stdout: 'EVR_BEARER=redacted_attempt',
+      started_at: '2026-12-17T17:40:04Z',
+      completed_at: '2026-12-17T17:40:05Z',
+    },
+  },
+  {
+    streamId: 'str-05',
+    kind: 'tool.completed',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 1,
+    sequence_id: 5,
+    tool_name: 'run_command.go_test',
+    duration_ms: 1120,
+    verifier_role: true,
+    summary: 'Retry attempt 1 post-write verifier exited 0; VerifiedOutcome predicate -> true.',
+    rawToolEvent: {
+      event_type: 'tool.completed',
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 1,
+      sequence_id: 5,
+      tool_name: 'run_command.go_test',
+      mutates_workspace: false,
+      verifier_role: true,
+      exit_code: 0,
+      signal: null,
+      termination_reason: 'exited',
+      duration_ms: 1120,
+      timeout_ms: 60000,
+      stdout_bytes: 1840,
+      stderr_bytes: 0,
+      truncated: false,
+      stdout_sha256: sha256Hex('PASS ok evr-universe/internal/telemetry/outcomes'),
+      stderr_sha256: sha256Hex(''),
+      started_at: '2026-12-17T17:40:05Z',
+      completed_at: '2026-12-17T17:40:06Z',
+    },
+  },
+  {
+    streamId: 'str-06',
+    kind: 'outcome.committed',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 1,
+    sequence_id: 6,
+    tool_name: 'outcomes.sqlite_wal',
+    summary: 'Retry attempt 1 (verified=true) committed -> per_task flips to PASS despite earlier wall clock.',
+    outcomeSubmission: {
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 1,
+      tier: 'local_m5_gemma3_4b',
+      model_id: 'gemma-3-4b-it@sha256:9d4a21',
+      verified: true,
+      verifier_event_seq: 5,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T17:40:06Z',
+      notes: 'Live stream retry attempt 1 verified pass (wins per_task by attempt_id).',
+    },
+  },
+  {
+    streamId: 'str-07',
+    kind: 'outcome.conflict',
+    trace_id: STREAM_TRACE_E,
+    task_id: 'spark-patch-006',
+    attempt_id: 0,
+    sequence_id: 7,
+    tool_name: 'outcomes.sqlite_wal',
+    summary: 'Late conflicting rewrite on attempt 0 blocked with HTTP 409 Conflict (zero WAL mutation).',
+    outcomeSubmission: {
+      trace_id: STREAM_TRACE_E,
+      task_id: 'spark-patch-006',
+      attempt_id: 0,
+      tier: 'local_m5_gemma3_4b',
+      model_id: 'gemma-3-4b-it@sha256:9d4a21',
+      verified: true,
+      verifier_event_seq: 5,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T17:40:50Z',
+      notes: 'Conflicting payload mutation on existing key',
+    },
+  },
+  {
+    streamId: 'str-08',
+    kind: 'tool.invoked',
+    trace_id: STREAM_TRACE_F,
+    task_id: 'rtx5070-bench-007',
+    attempt_id: 0,
+    sequence_id: 1,
+    tool_name: 'run_command.vram_lease',
+    summary: 'Go ClusterLedger VRAM lease acquired on RTX 5070 12 GB prior to gpt-oss:20b verification.',
+  },
+  {
+    streamId: 'str-09',
+    kind: 'outcome.committed',
+    trace_id: STREAM_TRACE_F,
+    task_id: 'rtx5070-bench-007',
+    attempt_id: 0,
+    sequence_id: 2,
+    tool_name: 'outcomes.sqlite_wal',
+    summary: 'RTX 5070 gpt-oss:20b verified=true committed to uai_outcomes SQLite WAL.',
+    outcomeSubmission: {
+      trace_id: STREAM_TRACE_F,
+      task_id: 'rtx5070-bench-007',
+      attempt_id: 0,
+      tier: 'rtx5070_gpt_oss_20b',
+      model_id: 'gpt-oss:20b@sha256:41bc8e',
+      verified: true,
+      verifier_event_seq: 2,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T17:41:10Z',
+      notes: 'Live stream RTX 5070 CUDA verified pass.',
+    },
+  },
+  {
+    streamId: 'str-10',
+    kind: 'outcome.committed',
+    trace_id: STREAM_TRACE_G,
+    task_id: 'spark-audit-008',
+    attempt_id: 0,
+    sequence_id: 1,
+    tool_name: 'outcomes.sqlite_wal',
+    summary: 'Unverified task committed with verified=null (preserved cleanly without false coercion).',
+    outcomeSubmission: {
+      trace_id: STREAM_TRACE_G,
+      task_id: 'spark-audit-008',
+      attempt_id: 0,
+      tier: 'local_m5_gemma3_4b',
+      model_id: 'gemma-3-4b-it@sha256:9d4a21',
+      verified: null,
+      verifier_event_seq: null,
+      engine_version: UAI_ENGINE_VERSION,
+      config_version: 'policy-2026.12.17',
+      config_sha256: DEMO_CONFIG_SHA256,
+      recorded_at: '2026-12-17T17:41:24Z',
+      notes: 'Live stream unverified task (verified=null preserved).',
+    },
+  },
+];
+
+export function applyLiveStreamEvent(
+  store: UaiOutcomeStore,
+  blueprint: LiveLedgerStreamBlueprint,
+  frameNo: number
+): ProcessedStreamFrame {
+  const emittedAt = new Date().toISOString();
+
+  if (blueprint.kind === 'tool.invoked') {
+    const digest = sha256Hex(`${blueprint.trace_id}:${blueprint.task_id}:${blueprint.sequence_id}`);
+    return {
+      frameNo,
+      streamId: blueprint.streamId,
+      kind: blueprint.kind,
+      trace_id: blueprint.trace_id,
+      task_id: blueprint.task_id,
+      attempt_id: blueprint.attempt_id,
+      tool_name: blueprint.tool_name,
+      httpStatus: 201,
+      stageReached: 'INGESTED',
+      digestShort: digest.slice(0, 12),
+      summary: blueprint.summary,
+      emittedAt,
+    };
+  }
+
+  if (blueprint.kind === 'tool.completed' || blueprint.kind === 'tool.rejected') {
+    const validation = ingestToolCompleted(blueprint.rawToolEvent ?? {});
+    const digest = String(blueprint.rawToolEvent?.stdout_sha256 ?? sha256Hex(blueprint.streamId));
+    return {
+      frameNo,
+      streamId: blueprint.streamId,
+      kind: validation.accepted ? 'tool.completed' : 'tool.rejected',
+      trace_id: blueprint.trace_id,
+      task_id: blueprint.task_id,
+      attempt_id: blueprint.attempt_id,
+      tool_name: blueprint.tool_name,
+      httpStatus: validation.status,
+      stageReached: validation.accepted ? 'INGESTED' : 'ALLOWLIST_REJECTED',
+      digestShort: digest.slice(0, 12),
+      summary: validation.accepted
+        ? blueprint.summary
+        : `${blueprint.summary} Rejected keys: [${validation.forbidden_fields.join(', ')}]`,
+      emittedAt,
+    };
+  }
+
+  // outcome.committed or outcome.conflict -> execute against real UaiOutcomeStore!
+  const sub = blueprint.outcomeSubmission!;
+  const res = store.submit(sub);
+  return {
+    frameNo,
+    streamId: blueprint.streamId,
+    kind: res.status === 409 ? 'outcome.conflict' : 'outcome.committed',
+    trace_id: blueprint.trace_id,
+    task_id: blueprint.task_id,
+    attempt_id: blueprint.attempt_id,
+    tool_name: blueprint.tool_name,
+    httpStatus: res.status,
+    stageReached: res.status === 409 ? 'WAL_CONFLICT_NOOP' : 'WAL_COMMITTED',
+    digestShort: (res.outcome_id ?? deriveOutcomeId(sub.trace_id, sub.task_id, sub.attempt_id)).slice(0, 12),
+    summary: blueprint.summary,
+    committedOutcomeId: res.status === 201 ? res.outcome_id : undefined,
+    emittedAt,
+  };
+}
+

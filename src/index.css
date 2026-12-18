@@ -40,3 +40,64 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.55);
 }
+
+/* Compositor-only real-time stream animations for SQLite WAL Evidence Ledger */
+@keyframes uaiStreamEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes uaiWalCommitFlash {
+  0% {
+    opacity: 0.35;
+    transform: translateX(-6px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes uaiPacketTravel {
+  0% {
+    opacity: 0;
+    transform: translateX(-16px) scale(0.96);
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(16px) scale(1);
+  }
+}
+
+.uai-stream-enter {
+  animation: uaiStreamEnter 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.uai-wal-commit {
+  animation: uaiWalCommitFlash 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.uai-packet-travel {
+  animation: uaiPacketTravel 750ms cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uai-stream-enter,
+  .uai-wal-commit,
+  .uai-packet-travel {
+    animation: none !important;
+  }
+}
+

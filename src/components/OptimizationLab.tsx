@@ -19,8 +19,6 @@ import {
   Copy,
   Check,
   PlusCircle,
-  AlertTriangle,
-  ShieldCheck,
 } from 'lucide-react';
 import {
   runThreeStageOptimizationFunnel,
@@ -34,12 +32,9 @@ import {
   type MlxGroupSize,
   type MlxQuantBits,
 } from '../engine/mlxTools';
-import {
-  auditAneCompileAndDispatch,
-  type AneComputeUnit,
-  type AnePalettizationBits,
-} from '../engine/ane';
+import type { AneHandoffPayload } from '../engine/ane';
 import type { ComputeBackend } from '../engine/contracts';
+import { MlComputePlanInspector } from './MlComputePlanInspector';
 
 const MLX_BIT_STEPS: MlxQuantBits[] = [2, 3, 4, 8];
 const MLX_GROUP_STEPS: MlxGroupSize[] = [32, 64, 128];
@@ -51,7 +46,14 @@ const MODEL_SIZE_PRESETS = [
   { label: 'Gemma-3-27B', paramsBillions: 27.43 },
 ];
 
-export const OptimizationLab: React.FC = () => {
+type OptWorkbenchView = 'all' | 'mlcomputeplan' | 'mlx_quant' | 'pareto';
+
+interface OptimizationLabProps {
+  aneHandoff?: AneHandoffPayload | null;
+}
+
+export const OptimizationLab: React.FC<OptimizationLabProps> = ({ aneHandoff = null }) => {
+  const [activeView, setActiveView] = useState<OptWorkbenchView>('all');
   const [target, setTarget] = useState<OptimizationTarget>({
     maxMemoryGb: 10.0,
     minBenchmarkScore: 76.0,
@@ -73,20 +75,6 @@ export const OptimizationLab: React.FC = () => {
   const [copiedQuantCli, setCopiedQuantCli] = useState(false);
   const [customCandidates, setCustomCandidates] = useState<OptimizationCandidate[]>([]);
   const [addedToFunnelNotice, setAddedToFunnelNotice] = useState<string | null>(null);
-
-  // Stages 2 & 3: CoreML / MIL Lowering & MLComputePlan ANE Dispatch Auditor state
-  const [aneModelLabel, setAneModelLabel] = useState(MODEL_SIZE_PRESETS[0].label);
-  const [aneParamsB, setAneParamsB] = useState(MODEL_SIZE_PRESETS[0].paramsBillions);
-  const [aneComputeUnit, setAneComputeUnit] = useState<AneComputeUnit>('CPU_AND_NE');
-  const [anePalBits, setAnePalBits] = useState<AnePalettizationBits>(4);
-  const [aneMlStateKv, setAneMlStateKv] = useState(true);
-  const [aneStaticBuckets, setAneStaticBuckets] = useState(true);
-  const [aneVocabAligned64, setAneVocabAligned64] = useState(true);
-  const [aneFp16Clamped, setAneFp16Clamped] = useState(true);
-  const [aneConcurrentMlx, setAneConcurrentMlx] = useState(false);
-  const [aneDeviceFilter, setAneDeviceFilter] = useState<'ALL' | 'NeuralEngine' | 'GPU' | 'CPU'>('ALL');
-  const [copiedAneCli, setCopiedAneCli] = useState(false);
-  const [aneFunnelNotice, setAneFunnelNotice] = useState<string | null>(null);
 
   const selectedBits = MLX_BIT_STEPS[bitIndex];
   const selectedGroupSize = MLX_GROUP_STEPS[groupIndex];
@@ -117,32 +105,6 @@ export const OptimizationLab: React.FC = () => {
     [quantModelLabel, quantParamsB, selectedBits, selectedGroupSize, keepEmbeddingsBf16, evalContextLength]
   );
 
-  const aneAudit = useMemo(
-    () =>
-      auditAneCompileAndDispatch({
-        modelName: aneModelLabel,
-        paramsBillions: aneParamsB,
-        palettizationBits: anePalBits,
-        computeUnit: aneComputeUnit,
-        statefulMlStateKv: aneMlStateKv,
-        staticBucketsEnabled: aneStaticBuckets,
-        vocabAligned64: aneVocabAligned64,
-        fp16RangeClamped: aneFp16Clamped,
-        concurrentMlxOrEvrdActive: aneConcurrentMlx,
-      }),
-    [
-      aneModelLabel,
-      aneParamsB,
-      anePalBits,
-      aneComputeUnit,
-      aneMlStateKv,
-      aneStaticBuckets,
-      aneVocabAligned64,
-      aneFp16Clamped,
-      aneConcurrentMlx,
-    ]
-  );
-
   const allCandidates = useMemo(
     () => [...customCandidates, ...SEED_OPTIMIZATION_CANDIDATES],
     [customCandidates]
@@ -153,38 +115,9 @@ export const OptimizationLab: React.FC = () => {
     [allCandidates, target]
   );
 
-  const handleCopyAneCli = () => {
-    navigator.clipboard?.writeText(aneAudit.compileCli).catch(() => {});
-    setCopiedAneCli(true);
-    setTimeout(() => setCopiedAneCli(false), 1800);
-  };
-
-  const handleInjectAneIntoFunnel = () => {
-    const id = `custom-ane-${aneModelLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${anePalBits}b`;
-    const estPpl = anePalBits === 2 ? 18.4 : anePalBits === 4 ? 1.8 : anePalBits === 6 ? 0.6 : 0.2;
-    const estBench = Number(Math.max(48, 77.6 - estPpl * 0.85 - (aneAudit.cpuFallbackRatio * 18)).toFixed(1));
-    const estLatency = Math.max(7, Math.round(1000 / Math.max(1, aneAudit.estimatedDecodeTokSec)));
-    const candidate: OptimizationCandidate = {
-      id,
-      label: `CoreML ANE ${aneModelLabel} (${anePalBits}-bit LUT · ${(aneAudit.aneDispatchRatio * 100).toFixed(0)}% ANE)`,
-      transforms: [
-        `CoreML ${anePalBits}-bit LUT`,
-        aneMlStateKv ? 'MLState KV' : 'Stateless KV',
-        `MLComputePlan ${(aneAudit.aneDispatchRatio * 100).toFixed(1)}% NE`,
-      ],
-      supportedBackends: ['apple_ane', 'metal_mlx'],
-      memoryGb: aneAudit.compiledArtifactGb,
-      latencyMs: estLatency,
-      throughputTokSec: aneAudit.estimatedDecodeTokSec,
-      proxyPplRegressionPct: estPpl,
-      jsonValidityPct: aneFp16Clamped ? 98.4 : 42.0,
-      benchmarkScore: estBench,
-    };
-    setCustomCandidates((prev) => [candidate, ...prev.filter((c) => c.id !== id)]);
+  const handleInjectAneCandidate = (candidate: OptimizationCandidate) => {
+    setCustomCandidates((prev) => [candidate, ...prev.filter((c) => c.id !== candidate.id)]);
     setTarget((prev) => ({ ...prev, preferredBackend: 'apple_ane' }));
-    setAneFunnelNotice(
-      `Injected "${candidate.label}" into the Pareto Funnel and switched Target Backend to apple_ane.`
-    );
   };
 
   const handleCopyQuantCli = () => {
@@ -241,21 +174,57 @@ export const OptimizationLab: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
-        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-          07. Optimization Laboratory · Sub-Engines 09 (Optimization) &amp; 10 (MLX Affine Quantization)
-        </p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-          MLX Group-Size Quantizer &amp; 3-Stage Pareto Elimination Funnel
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
-          Model exact 2-bit, 3-bit, 4-bit, and 8-bit Apple MLX affine group-size memory footprints,
-          then gate candidate compression recipes through analytical pre-filtering, fast proxy PPL checks,
-          and Pareto frontier selection.
-        </p>
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+        <div>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            07. Optimization Laboratory · CoreML MLComputePlan ANE Auditor, MLX Affine Quantization &amp; 3-Stage Pareto Funnel
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+            MLComputePlan ANE Inspector &amp; Quantization Workbench
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+            Verify exact Apple Neural Engine, Metal GPU, and CPU op placement ratios via CoreML MLComputePlan, model 2/3/4/8-bit MLX group-size memory footprints, and gate candidates through Pareto selection.
+          </p>
+        </div>
+        <div
+          role="group"
+          aria-label="Optimization Lab workbench view"
+          className="inline-flex flex-wrap items-center gap-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 text-xs shrink-0"
+        >
+          {(
+            [
+              { id: 'all', label: 'All Views' },
+              { id: 'mlcomputeplan', label: 'MLComputePlan ANE' },
+              { id: 'mlx_quant', label: 'MLX Quantizer' },
+              { id: 'pareto', label: 'Pareto Funnel' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveView(tab.id)}
+              className={`px-2.5 py-1 rounded font-medium transition-colors whitespace-nowrap ${
+                activeView === tab.id
+                  ? 'bg-blue-700 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
+      {/* Stages 2 & 3: CoreML / MIL Lowering & MLComputePlan ANE Dispatch Auditor (Promoted Above the Fold) */}
+      {(activeView === 'all' || activeView === 'mlcomputeplan') && (
+        <MlComputePlanInspector
+          handoff={aneHandoff}
+          onInjectCandidate={(candidate) => handleInjectAneCandidate(candidate)}
+        />
+      )}
+
       {/* Interactive 2/3/4/8-bit MLX Group-Size Quantization Slider & Memory Estimator Card */}
+      {(activeView === 'all' || activeView === 'mlx_quant') && (
       <section
         aria-label="MLX Group-Size Quantization Estimator"
         className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden"
@@ -568,343 +537,11 @@ export const OptimizationLab: React.FC = () => {
           </div>
         </div>
       </section>
-
-      {/* Stages 2 & 3: CoreML / MIL Lowering & MLComputePlan ANE Dispatch Auditor */}
-      <section
-        aria-label="CoreML MIL Lowering and MLComputePlan ANE Dispatch Auditor"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden"
-      >
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 mt-0.5 shrink-0" />
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                Stages 2 &amp; 3: CoreML / MIL Lowering &amp; MLComputePlan ANE Dispatch Auditor
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Audit exact NeuralEngine vs GPU vs CPU op placement so ComputeUnit.ALL never hides silent CPU fallbacks on macOS Tahoe.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {MODEL_SIZE_PRESETS.slice(0, 3).map((preset) => (
-              <button
-                key={`ane-${preset.label}`}
-                type="button"
-                onClick={() => {
-                  setAneModelLabel(preset.label);
-                  setAneParamsB(preset.paramsBillions);
-                  setAneFunnelNotice(null);
-                }}
-                className={`px-2.5 py-1 text-xs font-mono rounded border transition-colors ${
-                  aneModelLabel === preset.label
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 border-slate-900 dark:border-slate-100 font-medium'
-                    : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-500'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Left: CoreML Lowering Controls */}
-          <div className="xl:col-span-5 space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="ane-compute-unit"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  CoreML ComputeUnits
-                </label>
-                <select
-                  id="ane-compute-unit"
-                  value={aneComputeUnit}
-                  onChange={(e) => setAneComputeUnit(e.target.value as AneComputeUnit)}
-                  className="w-full px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                >
-                  <option value="CPU_AND_NE">CPU_AND_NE (Strict ANE)</option>
-                  <option value="ALL">ALL (Check Silent Fallback)</option>
-                </select>
-              </div>
-              <div>
-                <label
-                  htmlFor="ane-audit-bits"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Weight Palettization
-                </label>
-                <select
-                  id="ane-audit-bits"
-                  value={anePalBits}
-                  onChange={(e) => setAnePalBits(Number(e.target.value) as AnePalettizationBits)}
-                  className="w-full px-2.5 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                >
-                  <option value={2}>2-bit LUT</option>
-                  <option value={4}>4-bit LUT (Recommended)</option>
-                  <option value={6}>6-bit LUT</option>
-                  <option value={8}>8-bit LUT</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  id="ane-mlstate"
-                  type="checkbox"
-                  checked={aneMlStateKv}
-                  onChange={(e) => setAneMlStateKv(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>MLState Stateful KV-Cache (macOS 15+ / Tahoe Zero-Copy)</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  id="ane-static-buckets"
-                  type="checkbox"
-                  checked={aneStaticBuckets}
-                  onChange={(e) => setAneStaticBuckets(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>Enumerated Static Sequence Buckets (128 / 512 / 1024 / 2048)</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  id="ane-align-64"
-                  type="checkbox"
-                  checked={aneVocabAligned64}
-                  onChange={(e) => setAneVocabAligned64(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>64-Byte Channel &amp; Vocab Tile Alignment (V&apos; % 64 = 0)</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  id="ane-audit-fp16"
-                  type="checkbox"
-                  checked={aneFp16Clamped}
-                  onChange={(e) => setAneFp16Clamped(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>BF16 → FP16 Range Clamped (|x| ≤ 65,504 Verified)</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  id="ane-concurrent-mlx"
-                  type="checkbox"
-                  checked={aneConcurrentMlx}
-                  onChange={(e) => setAneConcurrentMlx(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>Simulate Concurrent MLX/evrd Active (32 GB M5 RAM Contention)</span>
-              </label>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleInjectAneIntoFunnel}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg transition-colors"
-            >
-              <PlusCircle className="w-3.5 h-3.5" />
-              <span>Inject ANE .mlmodelc into Pareto Funnel (apple_ane)</span>
-            </button>
-
-            {aneFunnelNotice && (
-              <div className="p-2.5 text-xs bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded text-emerald-900 dark:text-emerald-200">
-                {aneFunnelNotice}
-              </div>
-            )}
-          </div>
-
-          {/* Right: MLComputePlan Op Placement, aned Warmup & Compile CLI */}
-          <div className="xl:col-span-7 space-y-4">
-            <div
-              data-testid="ane-audit-verdict"
-              className={`p-3.5 rounded-md border text-xs flex items-start justify-between gap-3 ${
-                aneAudit.verdict === 'AUTHORIZED_ANE'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
-                  : aneAudit.verdict === 'DEGRADED_CPU_FALLBACK'
-                  ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                  : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
-              }`}
-            >
-              <div className="space-y-0.5">
-                <div className="font-mono font-semibold">{aneAudit.verdict}</div>
-                <div>{aneAudit.verdictSummary}</div>
-              </div>
-              <span className="font-mono font-semibold whitespace-nowrap shrink-0">
-                {aneAudit.estimatedDecodeTokSec} tok/s
-              </span>
-            </div>
-
-            {aneAudit.memoryContentionWarning && (
-              <div className="p-3 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{aneAudit.memoryContentionWarning}</span>
-              </div>
-            )}
-
-            {/* Stacked MLComputePlan Op Placement Bar */}
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs">
-                <span className="font-medium text-slate-700 dark:text-slate-300">
-                  MLComputePlan Op Placement ({aneAudit.totalMilOps.toLocaleString()} MIL ops)
-                </span>
-                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  NE {(aneAudit.aneDispatchRatio * 100).toFixed(1)}% · GPU {(aneAudit.gpuDispatchRatio * 100).toFixed(1)}% · CPU {(aneAudit.cpuFallbackRatio * 100).toFixed(1)}% ({aneAudit.fallbackOpCount} ops)
-                </span>
-              </div>
-              <div className="h-3 w-full bg-slate-100 dark:bg-slate-800 rounded overflow-hidden flex">
-                <div
-                  title={`Apple Neural Engine: ${aneAudit.aneOps} ops`}
-                  style={{ width: `${aneAudit.aneDispatchRatio * 100}%` }}
-                  className="bg-emerald-600 h-full"
-                />
-                <div
-                  title={`Metal GPU: ${aneAudit.gpuOps} ops`}
-                  style={{ width: `${aneAudit.gpuDispatchRatio * 100}%` }}
-                  className="bg-blue-600 h-full"
-                />
-                <div
-                  title={`CPU Fallback: ${aneAudit.cpuFallbackOps} ops`}
-                  style={{ width: `${aneAudit.cpuFallbackRatio * 100}%` }}
-                  className="bg-red-500 h-full"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded">
-                <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400">ANE Dispatch</div>
-                <div className="mt-0.5 font-semibold text-emerald-700 dark:text-emerald-400">
-                  {(aneAudit.aneDispatchRatio * 100).toFixed(1)}%
-                </div>
-              </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded">
-                <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400">CPU Fallbacks</div>
-                <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                  {aneAudit.fallbackOpCount} ops
-                </div>
-              </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded">
-                <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400">aned Compile Peak</div>
-                <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                  {aneAudit.anedCompilePeakRamGb.toFixed(1)} GB
-                </div>
-              </div>
-              <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded">
-                <div className="font-sans text-[11px] text-slate-500 dark:text-slate-400">WARMING_UP</div>
-                <div className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                  {(aneAudit.estimatedWarmupMs / 1000).toFixed(0)}s / 180s
-                </div>
-              </div>
-            </div>
-
-            <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
-              <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-700 dark:text-slate-300">
-                  Generated CoreML / aned Compilation &amp; MLComputePlan Audit CLI
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCopyAneCli}
-                  className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 hover:underline"
-                >
-                  {copiedAneCli ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedAneCli ? 'Copied' : 'Copy CLI'}</span>
-                </button>
-              </div>
-              <pre className="p-3 text-[11px] font-mono leading-relaxed bg-slate-950 text-slate-100 overflow-x-auto">
-                {aneAudit.compileCli}
-              </pre>
-            </div>
-          </div>
-        </div>
-
-        {/* Op-by-Op MLComputePlan MIL Inspection Table */}
-        <div className="border-t border-slate-200 dark:border-slate-800">
-          <div className="px-6 py-3 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                MLComputePlan MIL Operation Placement Inspector
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Exact per-operation device routing reported by CoreML MLComputePlan across NeuralEngine, GPU, and CPU.
-              </p>
-            </div>
-            <div role="group" aria-label="Filter MIL operations by device" className="inline-flex items-center gap-1">
-              {(['ALL', 'NeuralEngine', 'GPU', 'CPU'] as const).map((dev) => (
-                <button
-                  key={dev}
-                  type="button"
-                  onClick={() => setAneDeviceFilter(dev)}
-                  className={`px-2.5 py-1 text-[11px] font-mono rounded border transition-colors ${
-                    aneDeviceFilter === dev
-                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 border-slate-900 dark:border-slate-100 font-medium'
-                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-500'
-                  }`}
-                >
-                  {dev === 'ALL' ? `All (${aneAudit.opPlacements.length})` : dev}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50/70 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-6 py-2 font-medium">MIL Operation</th>
-                  <th className="px-3 py-2 font-medium">Graph Layer Group</th>
-                  <th className="px-3 py-2 font-medium">Ops</th>
-                  <th className="px-3 py-2 font-medium">Share</th>
-                  <th className="px-3 py-2 font-medium">Compute Device</th>
-                  <th className="px-6 py-2 font-medium">MLComputePlan Diagnostic</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {aneAudit.opPlacements
-                  .filter((row) => aneDeviceFilter === 'ALL' || row.preferredDevice === aneDeviceFilter)
-                  .map((row) => (
-                    <tr key={row.opId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                      <td className="px-6 py-2.5 font-mono text-[11px] text-slate-900 dark:text-slate-100">
-                        {row.milOp}
-                      </td>
-                      <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
-                        {row.layerGroup}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                        {row.opCount.toLocaleString()}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                        {((row.opCount / Math.max(1, aneAudit.totalMilOps)) * 100).toFixed(1)}%
-                      </td>
-                      <td className="px-3 py-2.5 font-mono font-semibold whitespace-nowrap">
-                        <span
-                          className={
-                            row.preferredDevice === 'NeuralEngine'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : row.preferredDevice === 'GPU'
-                              ? 'text-blue-700 dark:text-blue-400'
-                              : 'text-red-700 dark:text-red-400'
-                          }
-                        >
-                          {row.preferredDevice}
-                        </span>
-                      </td>
-                      <td className="px-6 py-2.5 text-slate-600 dark:text-slate-400">{row.note}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
+      )}
 
       {/* Controls + Scatter Chart */}
+      {(activeView === 'all' || activeView === 'pareto') && (
+      <>
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <div className="xl:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
           <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -1211,6 +848,8 @@ export const OptimizationLab: React.FC = () => {
           </table>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 };

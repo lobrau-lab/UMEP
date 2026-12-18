@@ -18,6 +18,8 @@ import {
   Server,
   ShieldCheck,
   Archive,
+  GitBranch,
+  Scale,
   Menu,
   X,
   Sun,
@@ -49,6 +51,7 @@ import {
   applyEnvironmentChangeInvalidation,
   createSeedCompatibilityEvidence,
 } from './engine/compatibility';
+import type { AneHandoffPayload } from './engine/ane';
 import { OverviewWorkspace } from './components/OverviewWorkspace';
 import { ArchitectureLab } from './components/ArchitectureLab';
 import { TokenizerLab } from './components/TokenizerLab';
@@ -60,6 +63,8 @@ import { EvaluationGraphLab } from './components/EvaluationGraphLab';
 import { ComputeIsolationLab, MultimodalInferenceLab } from './components/MultimodalComputeLabs';
 import { SecurityPromotionLab } from './components/SecurityPromotionLab';
 import { RegistryPipelineLab } from './components/RegistryPipelineLab';
+import { DecisionTreeFactoryLab } from './components/DecisionTreeFactoryLab';
+import { UaiContractsLab } from './components/UaiContractsLab';
 
 const STORAGE_KEY = 'umep_studio_v2_ane';
 
@@ -180,13 +185,15 @@ const DOMAIN_ICONS: Record<string, React.ComponentType<{ className?: string }>> 
   compute: Server,
   security: ShieldCheck,
   registry: Archive,
+  dtevolve: GitBranch,
+  uai1: Scale,
 };
 
 const NAV_GROUPS: Array<{ id: 'control' | 'core' | 'evolution' | 'runtime'; label: string }> = [
   { id: 'control', label: 'Control Plane' },
   { id: 'core', label: 'Core Engineering (01–04)' },
   { id: 'evolution', label: 'Evolution & Eval (05–08)' },
-  { id: 'runtime', label: 'Runtime & Governance (09–12)' },
+  { id: 'runtime', label: 'Runtime & Governance (09–14)' },
 ];
 
 const PROMO_ORDER: TierPromotionRecord['status'][] = [
@@ -219,6 +226,7 @@ const COMMIT_ORDER: ArtifactCommitRecord['commitState'][] = [
 export default function App() {
   const [state, setState] = useState<PersistedWorkspace>(() => loadWorkspace());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [aneHandoff, setAneHandoff] = useState<AneHandoffPayload | null>(null);
 
   // Sync theme to html root and persist workspace state
   useEffect(() => {
@@ -658,11 +666,15 @@ export default function App() {
               jobs={state.jobs}
               onLaunchJob={handleLaunchJob}
               onSignalJob={handleSignalJob}
+              onHandoffToMlComputePlan={(payload) => {
+                setAneHandoff(payload);
+                navigateDomain('optimization');
+              }}
             />
           )}
           {state.activeDomain === 'surgery' && <SurgeryLab subjects={state.subjects} />}
           {state.activeDomain === 'transfer' && <KnowledgeTransferLab subjects={state.subjects} />}
-          {state.activeDomain === 'optimization' && <OptimizationLab />}
+          {state.activeDomain === 'optimization' && <OptimizationLab aneHandoff={aneHandoff} />}
           {state.activeDomain === 'evaluation' && (
             <EvaluationGraphLab
               subjects={state.subjects}
@@ -693,6 +705,8 @@ export default function App() {
               onAdvancePipelineNode={handleAdvancePipelineNode}
             />
           )}
+          {state.activeDomain === 'dtevolve' && <DecisionTreeFactoryLab />}
+          {state.activeDomain === 'uai1' && <UaiContractsLab />}
         </main>
       </div>
     </div>
