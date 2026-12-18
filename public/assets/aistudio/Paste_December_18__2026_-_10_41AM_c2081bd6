@@ -1,0 +1,1023 @@
+The scope is larger than the execution substrate. It is the consolidation and completion of the entire sovereign stack: infrastructure, intelligence, execution, optimization, creative production, knowledge, and controlled evolution.
+
+The objective is to make these systems operate as one coherent ecosystem without turning them into one giant repository or duplicating their responsibilities.
+
+One important distinction: the commit references below are historical reported checkpoints from December 18, not a live verification of current repository HEADs. The first engineering action must establish the actual current state.
+
+# SOVEREIGN STACK
+## Master Engineering Directive — Consolidation, Completion, Integration, Evolution
+
+**Mission designation:** SOVEREIGN-Ω  
+**Architecture destination:** Universal Adaptive Intelligence Infrastructure  
+**Operating principle:** Build the actual system. Verify everything. Eliminate duplication. Preserve sovereignty. Evolve through evidence.
+
+---
+
+# 1. THE END STATE
+
+Build a locally sovereign, distributed, hardware-aware intelligence ecosystem capable of:
+
+- Understanding objectives.
+- Planning complex work.
+- Selecting models and computational capabilities.
+- Coordinating specialized agents.
+- Allocating physical resources.
+- Executing software, research, analytical, and creative workflows.
+- Generating and modifying digital artifacts.
+- Evaluating its own outputs.
+- Preserving complete operational evidence.
+- Learning from measured results.
+- Identifying limitations and generating improvement hypotheses.
+- Testing and validating proposed improvements.
+- Recovering safely from failures.
+- Improving its capabilities without losing control of its operation.
+
+The ultimate system is not a chatbot, model, agent, inference server, or collection of tools.
+
+It is an operating environment for intelligence and computational work.
+
+**The user defines objectives and authority. The system coordinates capabilities. Deterministic infrastructure governs execution. Evidence establishes what actually happened. Controlled evolution improves the system.**
+
+---
+
+# 2. ARCHITECTURAL OWNERSHIP
+
+Preserve independent repositories and clear responsibility boundaries.
+
+Do not consolidate everything into one monolithic application.
+
+## A. EVR-Universe — Computational Authority
+
+EVR owns:
+
+- Inference infrastructure.
+- Model execution and lifecycle.
+- Backend and provider capability definitions.
+- Model routing.
+- Numerical computation.
+- Cost accounting.
+- Telemetry.
+- Performance measurements.
+- Accuracy and reliability measurements.
+- Evaluation APIs.
+- Streaming inference.
+- Native execution capabilities.
+- UMECP and computational scheduling.
+- Hardware execution interfaces.
+- Reproducibility and execution evidence.
+
+EVR is the authoritative source for computational telemetry, numerical and cost operations, storage, analytics, and metrics APIs.
+
+Other systems consume these capabilities through EVR interfaces.
+
+They must not create competing versions of EVR's critical engines.
+
+### Mandatory architectural constraint
+
+EVR-Universe is to be wholly original and custom-built.
+
+Do not incorporate third-party works, dependencies, models, datasets, assets, proprietary implementations, or third-party runtime affiliations/downloads into EVR.
+
+Do not quietly substitute external implementations for unfinished EVR capabilities.
+
+The objective is an independently engineered computational foundation.
+
+This restriction must be represented in architecture decisions, dependency checks, repository policy, licensing review, and build verification.
+
+### Existing work to preserve and verify
+
+- `evrd` local-first inference gateway.
+- Incremental SSE streaming.
+- TTFT measurement.
+- `/v1/telemetry/scores`.
+- Accuracy and honesty evaluation.
+- Reliability telemetry.
+- UMECP lifecycle and scheduling.
+- Drift detection and rollback.
+- ANE/CoreML execution contracts and code generation.
+- Provider routing and execution reporting.
+- Numerical and cost accounting.
+- Native backend safeguards.
+
+Do not claim a backend is active merely because it is configured. Report actual execution and measured resource usage.
+
+## B. Nova-Claw — Intelligence and Agent Authority
+
+Nova-Claw owns:
+
+- Conversational intelligence.
+- Agent execution.
+- Objective decomposition.
+- Planning.
+- Tool selection.
+- Multi-agent workflows.
+- Context management.
+- Skill systems.
+- Agent memory.
+- Human interaction.
+- Approval workflows.
+- Self-improvement proposals.
+- Operational interfaces.
+- Voice and macOS integration.
+- Obsidian integration.
+- HUD and session experiences.
+
+Nova-Claw consumes EVR's inference and telemetry capabilities.
+
+It must not recreate EVR's inference engine, metrics database, cost accounting, or computational scheduling.
+
+### Required work
+
+- Finish and verify outstanding hardening.
+- Complete `dtevolve` lifecycle.
+- Verify `/evolve`, `/replay`, and `/rollback`.
+- Integrate live EVR telemetry and streaming.
+- Preserve execution traces across tool calls.
+- Ensure agent claims correspond to actual tool results.
+- Make approvals explicit and auditable.
+- Ensure agent-generated actions respect execution policies.
+- Establish reliable model switching and backend reporting.
+- Verify recovery and session continuity.
+
+The agent must distinguish planning, attempted execution, successful execution, and verified completion.
+
+## C. Local Spark — Controlled Execution Authority
+
+Local Spark owns the controlled environment in which agent-requested operations can actually execute.
+
+Responsibilities:
+
+- Sandboxed execution.
+- Workspace isolation.
+- File operations.
+- Repository inspection.
+- Controlled command execution.
+- Permission enforcement.
+- Approval-gated operations.
+- Execution caching.
+- Output capture.
+- Tool-level telemetry.
+- Trace linkage.
+- Reproducible execution.
+
+### Remaining capability work
+
+- REPL.
+- List and grep operations.
+- Approval-gated `run_command`.
+- Per-tool execution events.
+- Complete trace linkage.
+- Independent outcome verification.
+- Integration with EVR telemetry.
+- Integration with Nova-Claw approval and planning.
+
+Do not give Nova-Claw unrestricted shell access.
+
+Do not allow models to manufacture executable commands and bypass the controlled execution layer.
+
+## D. UMEP — Model Engineering Authority
+
+UMEP owns model engineering and lifecycle standards.
+
+Responsibilities:
+
+- Model architecture.
+- Model implementation.
+- Training and adaptation workflows.
+- Numerical correctness.
+- Model evaluation.
+- Hardware-specific code generation.
+- Execution contracts.
+- Optimization experiments.
+- Reproducibility.
+- Model promotion criteria.
+
+Preserve its existing Rust control and supervisor architecture, ANE contracts and code generation, five-engine structure, and Tauri interface.
+
+The reported Phases 1–4 completion must be checked against actual tests and artifacts.
+
+UMEP must not become a second EVR inference server or a competing agent framework.
+
+Its role is engineering and validating models and model-related capabilities.
+
+## E. UAI — Universal Adaptive Intelligence
+
+UAI is the deterministic mathematical and behavioral foundation.
+
+It must remain formally specified, testable, and portable.
+
+Responsibilities:
+
+- Deterministic algorithms.
+- Numerical foundations.
+- Stable mathematical operations.
+- Reproducible randomization.
+- Statistical evaluation.
+- Golden vectors.
+- Cross-language parity.
+- Deterministic motif and structure algorithms.
+- Formal behavioral contracts.
+
+Preserve:
+
+- `evr-universe/docs/UAI_SPEC.md`.
+- Python, Go, and Rust implementations.
+- Cross-language golden vectors.
+- RMSNorm and GQA correctness.
+- Stable Softmax.
+- Wilson interval implementation.
+- SplitMix64 and deterministic subseeds.
+- Delimiter-safe identifiers.
+- Numerical parity tests.
+
+The LLM must not replace deterministic mathematics where deterministic computation is appropriate.
+
+## F. UAI-2 — Music Intelligence
+
+UAI-2 owns music understanding and deterministic music intelligence.
+
+Responsibilities:
+
+- Musical intent compilation.
+- Motif analysis.
+- Harmony.
+- Rhythm.
+- Musical structure.
+- Arrangement intelligence.
+- Non-destructive musical editing.
+- Music-specific evaluation.
+- Production workflow integration.
+
+Preserve the completed Stage 3 work:
+
+- Intent compiler.
+- Deterministic motif, harmony, and rhythm fusion.
+- Non-destructive UMR editor.
+- Existing test suite and regression coverage.
+
+The reported Stage 3 result was 21/21 passing.
+
+UAI-2 should consume shared infrastructure rather than independently implementing inference, scheduling, telemetry, or artifact storage.
+
+## G. UCGI — Universal Computational Graph Intelligence
+
+UCGI owns computational graph understanding and optimization.
+
+Its scope includes:
+
+1. Graph representation.
+2. Graph transformation.
+3. Semantic validation.
+4. Execution optimization.
+5. Optimization knowledge.
+
+Build a typed, versioned intermediate representation.
+
+Represent:
+- Operations.
+- Dependencies.
+- Tensor shapes and types.
+- Layouts.
+- Numerical semantics.
+- Side effects.
+- State dependencies.
+- Hardware requirements.
+- Provenance.
+
+Support:
+- Operator fusion.
+- Subgraph fusion.
+- Graph partitioning.
+- Memory planning.
+- Constant folding.
+- Precision analysis.
+- Kernel selection.
+- Execution-level caching.
+- Scheduling optimization.
+
+Keep cross-model workflows and speculative decoding distinct from literal graph fusion.
+
+Do not claim mathematical equivalence from superficial benchmark similarity.
+
+Every transformation requires the appropriate semantic and numerical validation.
+
+UCGI must optimize actual EVR execution capabilities, not become an isolated research project.
+
+## H. UMIE — Universal Music and Voice Intelligence
+
+UMIE is the proposed creative-audio intelligence domain.
+
+It combines:
+
+- Singing voice synthesis.
+- Authorized voice identity conditioning.
+- Music generation.
+- Composition planning.
+- Melody and score generation.
+- Vocal conversion.
+- Stem separation.
+- Stem-native generation.
+- Differentiable DSP.
+- Mixing and mastering.
+- Audio evaluation.
+- Production provenance.
+
+Support two primary production workflows:
+
+**Vocal-first:** Generate an authorized vocal performance, then synthesize accompaniment around it.
+
+**Guide-vocal:** Generate a guide performance, isolate it, extract its musical content, convert it to an authorized voice, and rebuild the accompaniment.
+
+Preserve:
+- Lyrics.
+- Score and MIDI information.
+- Dry vocal stems.
+- Instrumental stems.
+- Backing vocals.
+- Production parameters.
+- Source and model provenance.
+- Authorization records.
+- Evaluation.
+- Human approval.
+
+Do not treat voice identity as ordinary, unrestricted model context.
+
+Voice identity, consent, licensing, and revocation must be enforced as first-class controls.
+
+Do not assume a particular model, codec, dataset, or hardware configuration is commercially usable without verification.
+
+## I. Creative Production Infrastructure
+
+Integrate the existing Aetheris and creative-production work as domain workflows.
+
+Cover:
+
+- Music.
+- Audio.
+- Voice.
+- Images.
+- Video.
+- Editing.
+- Asset management.
+- Production automation.
+- Quality assurance.
+- Archive.
+- Storefront preparation.
+- Communications preparation.
+
+The creative workflow should operate as a reproducible production graph.
+
+An artifact should retain its source, transformations, model configuration, intermediate results, quality status, and approval history.
+
+Degraded or unverified results must remain quarantined as `draft_or_degraded`, with:
+
+`commercial_cleared = false`
+
+The studio absorbs orchestration, retries, cleanup, and production complexity.
+
+The user receives honest status, costs, and usable deliverables rather than debugging output disguised as finished work.
+
+## J. Obsidian — Human Knowledge and Documentation
+
+Obsidian remains the human-readable knowledge layer.
+
+It is not the authoritative execution database.
+
+Its responsibilities:
+
+- Architecture documentation.
+- Research.
+- Design decisions.
+- Engineering records.
+- Project relationships.
+- Knowledge retrieval.
+- Human-readable operational history.
+
+Reported inventory:
+
+- 774 notes.
+- 887 wikilinks.
+- 319 orphan notes.
+- 104 broken targets.
+
+Continue the planned read-only Phase B inspection before making changes.
+
+Preserve existing notes and user-owned material.
+
+Establish reliable relationships between actual implementation, engineering documentation, and project status.
+
+Do not fabricate implementation status from architecture notes.
+
+---
+
+# 3. THE SHARED FOUNDATION
+
+All systems must share compatible contracts without sharing inappropriate internal state.
+
+Establish a canonical architecture for:
+
+1. Capability descriptions.
+2. Task definitions.
+3. Execution requests.
+4. Resource reservations.
+5. Artifact identity.
+6. Provenance.
+7. Telemetry.
+8. Evaluation.
+9. Approvals.
+10. Recovery.
+11. Versioning.
+12. Security policy.
+
+Define ownership for every record and operation.
+
+EVR owns computational telemetry and numerical/cost truth.
+
+SovereignGrid owns durable distributed task coordination.
+
+Nova-Claw owns agent interaction and planning.
+
+Spark owns controlled execution.
+
+UMEP owns model engineering standards.
+
+UAI owns deterministic mathematical contracts.
+
+Domain systems own their specialized knowledge and workflows.
+
+No critical data should have two competing authorities.
+
+---
+
+# 4. SOVEREIGNGRID — DISTRIBUTED OPERATIONS
+
+SovereignGrid coordinates the physical and logical infrastructure.
+
+It must support:
+
+- Multiple devices.
+- Multiple execution workers.
+- Resource reservations.
+- Durable task coordination.
+- Workload placement.
+- Failure recovery.
+- Controlled retries.
+- Cross-device communication.
+- Optional cloud bursting under explicit budget limits.
+
+Replace volatile coordination with durable state where required.
+
+Preserve the SQLite WAL ledger design:
+
+- `BEGIN IMMEDIATE`.
+- Explicit ticket states.
+- Lease identifiers.
+- Fencing tokens.
+- Lease expiry and renewal.
+- Stale-write rejection.
+- Attempt identifiers.
+- Idempotency.
+- Attempt-specific staging.
+- Durable approval records.
+- Node slot leases.
+- VRAM and RAM reservations.
+- Outbox and inbox delivery.
+- Bounded retries.
+
+The system must recover from interrupted execution without duplicating or corrupting released artifacts.
+
+### GPU and memory safety
+
+Enforce one cooperative lease per physical device where exclusive access is required.
+
+Require:
+
+- Explicit EVR unload.
+- Verified VRAM release.
+- Lease ownership.
+- Heartbeats.
+- Fencing.
+- Reservation accounting.
+- Safe timeout behavior.
+
+Never assume a model has released GPU memory merely because a request finished.
+
+Never force-kill unrelated user processes to obtain resources.
+
+---
+
+# 5. THE HARDWARE ENVIRONMENT
+
+The initial infrastructure must work with the existing machines.
+
+### Primary desktop
+
+- Ryzen 7 7800X3D.
+- 64 GB DDR5.
+- RTX 5070.
+- 12 GB VRAM.
+
+### Mobile compute
+
+- M5 MacBook Air.
+- 32 GB unified memory.
+- MLX-Serve at `127.0.0.1:8000`.
+- Native Apple acceleration capabilities.
+
+### Secondary machine
+
+- HP Slim.
+- 32 GB RAM.
+- Intel i3.
+- FirePro W5100.
+
+### Optional external compute
+
+- GCP burst capacity.
+- Explicit spending ceiling.
+- Explicit authorization.
+- No uncontrolled background cloud spending.
+
+The scheduler must understand actual device capability, memory pressure, thermal limitations, model residency, transfer overhead, and workload priority.
+
+Do not assume all models fit all devices.
+
+Do not claim hardware acceleration without measured evidence.
+
+---
+
+# 6. UNIVERSAL EXECUTION LIFECYCLE
+
+Implement one consistent lifecycle across the ecosystem.
+
+OBJECTIVE
+→ INTERPRETATION
+→ PLAN
+→ CAPABILITY RESOLUTION
+→ POLICY VALIDATION
+→ RESOURCE RESERVATION
+→ EXECUTION
+→ ARTIFACT STAGING
+→ EVALUATION
+→ APPROVAL
+→ RELEASE
+→ EVIDENCE ARCHIVE
+
+Every stage needs an explicit contract.
+
+Every transition needs an observable result.
+
+Every failure needs a defined recovery behavior.
+
+Every artifact needs an identity.
+
+Every release needs an approval record appropriate to its risk.
+
+The same lifecycle should support:
+- Inference.
+- Agent workflows.
+- Software engineering.
+- Research.
+- Music production.
+- Voice generation.
+- Video production.
+- Data analysis.
+- Simulation.
+- Infrastructure optimization.
+
+Do not build separate orchestration engines for each domain.
+
+---
+
+# 7. THE EVIDENCE AND TRUTH SYSTEM
+
+This is a non-negotiable foundation.
+
+Every system must distinguish:
+
+- Designed.
+- Implemented.
+- Built.
+- Tested.
+- Verified.
+- Integrated.
+- Released.
+- Monitored.
+
+A passing unit test does not prove system integration.
+
+A successful API response does not prove output correctness.
+
+A configured accelerator does not prove accelerated execution.
+
+A simulation does not prove production performance.
+
+A model's self-assessment does not prove its answer.
+
+Required evidence includes:
+
+- Source revision.
+- Configuration.
+- Input identity.
+- Model identity.
+- Backend identity.
+- Hardware identity.
+- Execution trace.
+- Resource measurements.
+- Timing.
+- Output identity.
+- Validation result.
+- Approval.
+- Final disposition.
+
+Use PASS, PARTIAL, FAIL, and UNVERIFIED consistently.
+
+Unknown information must remain unknown.
+
+Never invent telemetry, benchmark results, provenance, or completion claims.
+
+---
+
+# 8. THE EVOLUTION ENGINE
+
+The system must eventually improve its own infrastructure through controlled experimentation.
+
+Implement the progression:
+
+OBSERVE
+→ IDENTIFY LIMITATION
+→ FORM HYPOTHESIS
+→ CREATE CANDIDATE
+→ TEST
+→ MEASURE
+→ VALIDATE
+→ APPROVE
+→ PROMOTE
+→ MONITOR
+→ ROLLBACK IF NECESSARY
+
+Support five learning domains:
+
+1. Runtime learning.
+2. Infrastructure learning.
+3. Intelligence learning.
+4. Model learning.
+5. Environmental learning.
+
+Start with reversible runtime and scheduling improvements.
+
+Higher-impact changes require stronger validation and explicit authorization.
+
+Do not permit autonomous unreviewed modification of security boundaries, model identity, governance, or critical infrastructure.
+
+### Digital twin
+
+Develop the EVR Digital Twin as a controlled experimental environment.
+
+Represent:
+- Devices.
+- Models.
+- Memory.
+- Workloads.
+- Dependencies.
+- Network constraints.
+- Scheduling.
+- Failure states.
+- Cost.
+- Performance.
+
+Simulate proposed changes before production trials.
+
+Label predictions as predictions.
+
+Only measured execution can establish actual performance.
+
+---
+
+# 9. SECURITY, CONTROL, AND RECOVERY
+
+Security is foundational, not a later feature.
+
+Implement:
+
+- Explicit capability permissions.
+- Process isolation.
+- Workspace boundaries.
+- Controlled tool execution.
+- Approval-gated sensitive actions.
+- Artifact integrity.
+- Provenance.
+- Secrets isolation.
+- Resource limits.
+- Audit trails.
+- Safe recovery.
+
+Support operational states:
+
+- Normal.
+- Constrained.
+- Degraded.
+- Isolated.
+- Draining.
+- Safe.
+- Recovery.
+
+Do not automatically delete user-owned files or assets.
+
+Do not modify boot, EFI, firmware, kernel, filesystem mounts, or encryption configuration as part of unrelated infrastructure work.
+
+Preserve user control over machine-level changes.
+
+---
+
+# 10. THE ACTUAL WORK PROGRAM
+
+Execute the following program in dependency order.
+
+## TRACK 0 — CURRENT-STATE AUDIT
+
+Inspect every relevant repository, branch, commit, working tree, test suite, architecture document, and dependency.
+
+Include:
+
+- EVR-Universe.
+- Nova-Claw.
+- Local Spark.
+- UMEP.
+- UAI.
+- UAI-2.
+- SovereignGrid.
+- UCGI.
+- Aetheris.
+- Creative-production infrastructure.
+- Obsidian.
+- Related scripts, services, and integration projects.
+
+Determine which are separate repositories, which are modules, and which exist only as designs.
+
+Produce a complete implementation matrix.
+
+Do not modify files during the initial audit.
+
+Historical reported checkpoints to investigate:
+
+| System | Reported reference |
+|---|---|
+| EVR-Universe | `60b2d5f`, later reported `36594a0` |
+| Nova-Claw | `87232c7`, later reported `d2385e9` |
+| Local Spark | `13c661e` |
+| UMEP | `5a238b8` |
+| UAI-2 Stage 3 | `87232c7` |
+
+These are investigation starting points, not assertions of current HEAD.
+
+## TRACK 1 — CLOSE EXISTING ENGINEERING OBLIGATIONS
+
+Before adding major new features:
+
+- Resolve EVR public-repository licensing boundaries.
+- Keep `evrd` gateway licensing distinct from any separately governed model weights.
+- Complete UAI-1 Acceptance Test #8 using `--runner spark`.
+- Verify the complete 4/4 trace and outcome requirements.
+- Reconcile Nova-Claw's outstanding hardening and working-tree changes.
+- Verify `dtevolve` evolve/replay/rollback behavior.
+- Complete Spark's missing execution and trace capabilities.
+- Verify UMEP's Phases 1–4 and preserve its intended repository status.
+- Preserve the completed UAI-2 Stage 3 implementation and regression suite.
+- Finish required Obsidian Phase B read-only inspection.
+
+Do not silently discard pending work or overwrite uncommitted changes.
+
+## TRACK 2 — COMPLETE EVR
+
+Establish EVR as the authoritative computational service.
+
+Complete and verify:
+- Inference.
+- Streaming.
+- Model lifecycle.
+- Backend contracts.
+- Hardware reporting.
+- Telemetry.
+- Accuracy and reliability.
+- Numerical operations.
+- Cost accounting.
+- Storage.
+- Analytics.
+- Evaluation APIs.
+- Failure reporting.
+- Resource safety.
+
+Enforce EVR's original/custom implementation requirement throughout.
+
+## TRACK 3 — COMPLETE SOVEREIGNGRID
+
+Establish durable coordination, resource scheduling, distributed execution, GPU leases, recovery, and artifact integrity.
+
+Prove interruption recovery, idempotency, stale-lease rejection, and duplicate-submission safety.
+
+## TRACK 4 — COMPLETE NOVA-CLAW AND SPARK INTEGRATION
+
+Make Nova-Claw capable of planning and coordinating real work.
+
+Make Spark the controlled execution boundary.
+
+Connect EVR for inference, metrics, and computational evidence.
+
+Verify complete traces from objective through execution to final artifact.
+
+## TRACK 5 — UNIFY UMEP AND UAI
+
+Establish shared engineering standards, deterministic numerical contracts, cross-language parity, reproducibility, and model validation.
+
+Remove duplicated implementations where ownership is clear.
+
+## TRACK 6 — INTEGRATE UCGI
+
+Build graph representation, semantic validation, and measurable optimization.
+
+Use actual EVR workloads.
+
+Do not optimize hypothetical graphs without a runnable baseline.
+
+## TRACK 7 — COMPLETE CREATIVE INTELLIGENCE
+
+Integrate UAI-2, UMIE, and Aetheris into the shared execution and evidence infrastructure.
+
+Build complete production workflows.
+
+Preserve identity authorization, licensing, provenance, artifact quality, and human approval.
+
+## TRACK 8 — KNOWLEDGE AND REPRODUCIBILITY
+
+Connect Obsidian documentation to actual implementation evidence.
+
+Establish versioned architecture records, decision history, test evidence, and project relationships.
+
+Preserve human-readable knowledge without making it a competing operational database.
+
+## TRACK 9 — EVOLUTION AND DIGITAL TWIN
+
+Once the foundation is reliable, introduce controlled experiments, predictive scheduling, optimization memory, simulation, and validated infrastructure improvement.
+
+---
+
+# 11. ACCEPTANCE CRITERIA
+
+The entire stack is not complete because every repository builds.
+
+It is complete when the following can be demonstrated.
+
+### A. Intelligence
+
+A user can define an objective and the system can create an executable plan.
+
+### B. Capability resolution
+
+The system can identify available and unavailable capabilities without inventing compatibility.
+
+### C. Resource intelligence
+
+The system can select appropriate hardware and reserve resources safely.
+
+### D. Execution
+
+The system can execute real tasks through authorized interfaces.
+
+### E. Evidence
+
+Every meaningful operation produces traceable, inspectable records.
+
+### F. Evaluation
+
+Outputs are checked against objective requirements.
+
+### G. Artifact integrity
+
+Artifacts are staged, hashed, versioned, and released only under the appropriate approval policy.
+
+### H. Recovery
+
+Interrupted work can recover without corrupting state or duplicating released results.
+
+### I. Cooperation
+
+EVR, Nova-Claw, Spark, UMEP, UAI, and domain capabilities cooperate through defined contracts.
+
+### J. Evolution
+
+The system can identify, test, and validate an improvement without bypassing governance.
+
+### K. Creative production
+
+A complete creative workflow can generate, evaluate, preserve, and release approved artifacts.
+
+### L. Sovereignty
+
+The system operates within declared local resource, privacy, dependency, and spending boundaries.
+
+Every criterion requires actual test evidence.
+
+---
+
+# 12. ENGINEERING RULES
+
+1. Inspect before modifying.
+2. Preserve working implementations.
+3. No unnecessary rewrites.
+4. No duplicated authorities.
+5. No speculative microservice expansion.
+6. No fabricated capability claims.
+7. No unmeasured performance claims.
+8. No uncontrolled self-modification.
+9. No unauthorized third-party incorporation into EVR.
+10. No uncontrolled cloud spending.
+11. No destructive cleanup of user-owned data.
+12. No unverified artifact release.
+13. No architectural expansion that bypasses outstanding critical obligations.
+14. Every material change requires tests.
+15. Every integration requires end-to-end verification.
+16. Every release requires a reproducible record.
+
+---
+
+# 13. REQUIRED ENGINEERING OUTPUT
+
+Deliver one consolidated engineering status package containing:
+
+1. Complete repository inventory.
+2. Current branch, commit, and working-tree state.
+3. Architecture and responsibility map.
+4. Existing implementation inventory.
+5. Verified functionality matrix.
+6. Outstanding defects and obligations.
+7. Duplication and integration analysis.
+8. Dependency and licensing compliance report.
+9. Hardware and resource capability report.
+10. Security and recovery assessment.
+11. Prioritized execution plan.
+12. Completed implementation changes.
+13. Automated test results.
+14. End-to-end acceptance results.
+15. Remaining blockers.
+16. Next executable milestone.
+
+For each item, identify its repository, evidence, status, dependencies, and owner.
+
+Do not confuse the proposed architecture with implemented software.
+
+Do not mark an item complete without evidence.
+
+---
+
+# FINAL DIRECTIVE
+
+We are no longer trying to create a collection of impressive AI projects.
+
+We are building one coherent sovereign intelligence ecosystem.
+
+Every existing project must either:
+
+- Own a clearly defined capability.
+- Supply a reusable component.
+- Integrate through a stable contract.
+- Remain a documented research initiative.
+- Or be retired after its responsibilities are safely transferred.
+
+No project exists merely to duplicate another.
+
+No subsystem expands without contributing to the larger operating environment.
+
+No optimization is accepted without measurement.
+
+No claimed intelligence is accepted without evaluation.
+
+No system is trusted beyond its demonstrated capabilities.
+
+**Inspect the entire ecosystem. Establish the truth. Close existing obligations. Consolidate ownership. Complete the execution lifecycle. Integrate every domain. Then evolve the infrastructure through evidence.**
+
+The deliverable is not another architecture proposal.
+
+The deliverable is a working, integrated, independently verifiable sovereign intelligence ecosystem.
+
+## The most important correction
+
+This directive does **not** mean start all nine tracks simultaneously.
+
+The actual order is:
+
+| Priority | Work | Why |
+|---|---|---|
+| 1 | Full repository and system audit | Establish what exists and prevent duplicate work. |
+| 2 | Close existing acceptance and licensing obligations | Remove known unfinished work and architectural ambiguity. |
+| 3 | Complete EVR, SovereignGrid, and Spark foundations | Establish reliable computation, coordination, and execution. |
+| 4 | Complete Nova-Claw integration | Make the intelligence layer capable of using the infrastructure. |
+| 5 | Unify UMEP and UAI | Establish engineering and mathematical correctness. |
+| 6 | Integrate UCGI | Optimize real, measured execution. |
+| 7 | Integrate UAI-2, UMIE, and Aetheris | Expand into complete creative production. |
+| 8 | Complete knowledge integration | Make the system understandable and reproducible. |
+| 9 | Digital twin and controlled evolution | Begin improving the ecosystem itself. |
+
+**The first deliverable should be a complete, evidence-backed audit of the entire stack—not another implementation plan based on assumptions.**
+
+That audit becomes the control document for all subsequent engineering.

@@ -33,8 +33,7 @@ function rotr32(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
 }
 
-export function sha256Hex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
+function sha256Bytes(bytes: Uint8Array): Uint8Array {
   const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
   const bitLenLo = (bytes.length * 8) >>> 0;
 
@@ -103,9 +102,61 @@ export function sha256Hex(input: string): string {
     h7 = (h7 + h) >>> 0;
   }
 
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((v) => v.toString(16).padStart(8, '0'))
-    .join('');
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false);
+  outView.setUint32(28, h7, false);
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+export function sha256Hex(input: string): string {
+  return bytesToHex(sha256Bytes(new TextEncoder().encode(input)));
+}
+
+/**
+ * RFC 2104 HMAC-SHA256 — pure synchronous, bit-exact across browser and Node.
+ */
+export function hmacSha256Hex(key: string, message: string): string {
+  const enc = new TextEncoder();
+  const blockSize = 64;
+  let keyBytes: Uint8Array = enc.encode(key);
+  if (keyBytes.length > blockSize) {
+    keyBytes = sha256Bytes(keyBytes);
+  }
+  const keyBlock = new Uint8Array(blockSize);
+  keyBlock.set(keyBytes);
+
+  const ipad = new Uint8Array(blockSize);
+  const opad = new Uint8Array(blockSize);
+  for (let i = 0; i < blockSize; i++) {
+    ipad[i] = keyBlock[i] ^ 0x36;
+    opad[i] = keyBlock[i] ^ 0x5c;
+  }
+
+  const msgBytes = enc.encode(message);
+  const innerInput = new Uint8Array(blockSize + msgBytes.length);
+  innerInput.set(ipad, 0);
+  innerInput.set(msgBytes, blockSize);
+  const innerHash = sha256Bytes(innerInput);
+
+  const outerInput = new Uint8Array(blockSize + 32);
+  outerInput.set(opad, 0);
+  outerInput.set(innerHash, blockSize);
+  return bytesToHex(sha256Bytes(outerInput));
 }
 
 export function canonicalJson(value: unknown): string {
@@ -3048,8 +3099,8 @@ export interface RetryWilsonTestCase {
 
 export interface RetryWilsonPopulationComparisonRow {
   scopeLabel: string;
-  per_attempt: WilsonIntervalResult;
-  per_task: WilsonIntervalResult;
+  per_attempt: WilsonResult;
+  per_task: WilsonResult;
   policyGate: ReturnType<typeof evaluateAdaptationPolicyGate>;
 }
 
@@ -3071,7 +3122,7 @@ export function runRetryWilsonTestSuite(
   const cases: RetryWilsonTestCase[] = [];
 
   // WIL-01: Exact z=1.96 reference vector (4/4 -> [0.510, 1.000]) & n<30 gate
-  const w4 = wilsonInterval(4, 4, UAI_WILSON_Z);
+  const w4 = wilsonInterval(4, 4);
   const g4 = evaluateAdaptationPolicyGate(w4, threshold);
   cases.push({
     id: 'WIL-01',
@@ -3084,7 +3135,7 @@ export function runRetryWilsonTestSuite(
   });
 
   // WIL-02: High-sample n=30 crossing & threshold sensitivity (29/30 -> [0.833, 0.994])
-  const w29 = wilsonInterval(29, 30, UAI_WILSON_Z);
+  const w29 = wilsonInterval(29, 30);
   const g29Pass = evaluateAdaptationPolicyGate(w29, 0.8);
   const g29Block = evaluateAdaptationPolicyGate(w29, 0.85);
   cases.push({
@@ -3188,8 +3239,8 @@ export function runRetryWilsonTestSuite(
   });
 
   // WIL-06: Boundary symmetry & live ledger population invariant (per_attempt.n >= per_task.n)
-  const wZero = wilsonInterval(0, 5, UAI_WILSON_Z);
-  const wFull = wilsonInterval(5, 5, UAI_WILSON_Z);
+  const wZero = wilsonInterval(0, 5);
+  const wFull = wilsonInterval(5, 5);
   const symSum = Number(((wZero.hi ?? 0) + (wFull.lo ?? 0)).toFixed(3));
   const liveAgg = aggregateOutcomes(liveOutcomes, threshold);
   const liveConsistent =
@@ -3252,8 +3303,8 @@ export interface DualPopulationWilsonScenarioInput {
 export interface DualPopulationWilsonScenarioResult {
   totalTasks: number;
   totalAttempts: number;
-  per_attempt: WilsonIntervalResult;
-  per_task: WilsonIntervalResult;
+  per_attempt: WilsonResult;
+  per_task: WilsonResult;
   policyGate: ReturnType<typeof evaluateAdaptationPolicyGate>;
   divergencePctPts: number | null;
 }
@@ -3274,8 +3325,8 @@ export function evaluateDualPopulationWilsonScenario(
   const perTaskSuccesses = passFirst + passRetry;
   const perTaskVerifiedN = passFirst + passRetry + failAll;
 
-  const per_attempt = wilsonInterval(perAttemptSuccesses, perAttemptVerifiedN, UAI_WILSON_Z, unverified);
-  const per_task = wilsonInterval(perTaskSuccesses, perTaskVerifiedN, UAI_WILSON_Z, unverified);
+  const per_attempt = wilsonInterval(perAttemptSuccesses, perAttemptVerifiedN, unverified);
+  const per_task = wilsonInterval(perTaskSuccesses, perTaskVerifiedN, unverified);
   const policyGate = evaluateAdaptationPolicyGate(per_task, input.threshold);
 
   const divergencePctPts =
@@ -3292,5 +3343,511 @@ export function evaluateDualPopulationWilsonScenario(
     divergencePctPts,
   };
 }
+
+// ============================================================================
+// Signed Cryptographic Outcome Join & Wilson Audit Report (.jsonl Exporter)
+// ============================================================================
+
+export const UAI_AUDIT_SIGNING_DOMAIN_KEY = 'evr-uai1-audit-signing-key-v1:deterministic-local';
+
+export interface SignedAuditReportExport {
+  filename: string;
+  jsonl: string;
+  lineCount: number;
+  reportId: string;
+  chainTipSha256: string;
+  payloadSha256: string;
+  signatureHmacSha256: string;
+  keyFingerprintSha256: string;
+  totalAssertions: number;
+  passedAssertions: number;
+  allPassed: boolean;
+  generatedAt: string;
+}
+
+export interface SignedAuditVerificationResult {
+  valid: boolean;
+  verifiedLines: number;
+  chainTipSha256: string | null;
+  signatureHmacSha256: string | null;
+  error: string | null;
+}
+
+export function buildSignedCryptoJoinAuditReportJsonl(params: {
+  cryptoSuite: CryptoJoinRetrySuiteReport;
+  reconciliation: OutcomesJsonlReconciliationReport;
+  wilsonSuite: RetryWilsonSuiteReport;
+  faultPreset: OutcomesJsonlFaultPreset;
+  signingKey?: string;
+  generatedAt?: string;
+}): SignedAuditReportExport {
+  const {
+    cryptoSuite,
+    reconciliation,
+    wilsonSuite,
+    faultPreset,
+    signingKey = UAI_AUDIT_SIGNING_DOMAIN_KEY,
+    generatedAt = new Date().toISOString(),
+  } = params;
+
+  const totalAssertions =
+    cryptoSuite.total + reconciliation.totalTests + wilsonSuite.total;
+  const passedAssertions =
+    cryptoSuite.passed + reconciliation.passedTests + wilsonSuite.passed;
+  const allPassed = passedAssertions === totalAssertions;
+  const reportId = sha256Hex(
+    canonicalJson([
+      UAI_ENGINE_VERSION,
+      generatedAt,
+      faultPreset,
+      totalAssertions,
+      passedAssertions,
+      wilsonSuite.threshold,
+    ])
+  ).slice(0, 16);
+
+  const lines: string[] = [];
+  let prevHash = '0'.repeat(64);
+  let seq = 0;
+
+  const appendChainedRecord = (record: Record<string, unknown>) => {
+    seq += 1;
+    const envelopeBase = { seq, prev_sha256: prevHash, ...record };
+    const rowSha = sha256Hex(canonicalJson(envelopeBase));
+    const fullRecord = { ...envelopeBase, row_sha256: rowSha };
+    prevHash = rowSha;
+    lines.push(JSON.stringify(fullRecord));
+  };
+
+  // Line 1: Audit Report Header
+  appendChainedRecord({
+    record_type: 'audit.header',
+    schema_version: 'uai-1.crypto-join-audit.v1',
+    report_id: reportId,
+    generated_at: generatedAt,
+    engine_version: UAI_ENGINE_VERSION,
+    rng_algorithm: UAI_RNG_ALGORITHM,
+    wilson_z: UAI_WILSON_Z,
+    min_tasks_gate: UAI_ADAPTATION_MIN_TASKS,
+    wilson_threshold: wilsonSuite.threshold,
+    outcomes_jsonl_preset: faultPreset,
+    totals: {
+      assertions_total: totalAssertions,
+      assertions_passed: passedAssertions,
+      assertions_failed: totalAssertions - passedAssertions,
+      reconciled_rows: reconciliation.reconciledCount,
+      mismatched_rows: reconciliation.mismatchCount,
+      all_passed: allPassed,
+    },
+  });
+
+  // Suite A: Cryptographic Join & Retry Aggregation cases (CJ-01..CJ-04, RA-01..RA-04)
+  for (const tc of cryptoSuite.cases) {
+    appendChainedRecord({
+      record_type: 'test.assertion',
+      suite: 'crypto_join_retry',
+      test_id: tc.id,
+      category: tc.category,
+      name: tc.name,
+      passed: tc.passed,
+      expected: tc.expected,
+      actual: tc.actual,
+      proof: tc.proof,
+      duration_ms: tc.durationMs,
+    });
+  }
+
+  // Suite B: outcomes.jsonl Reconciliation cases (OJ-01..OJ-05)
+  for (const tc of reconciliation.tests) {
+    appendChainedRecord({
+      record_type: 'test.assertion',
+      suite: 'outcomes_jsonl_reconciliation',
+      test_id: tc.id,
+      category: 'OUTCOMES_JSONL_JOIN',
+      name: tc.name,
+      passed: tc.passed,
+      expected: tc.expected,
+      actual: tc.actual,
+      proof: tc.proof,
+    });
+  }
+
+  // Suite C: Retry-Aware Wilson Interval z=1.96 cases (WIL-01..WIL-06)
+  for (const tc of wilsonSuite.cases) {
+    appendChainedRecord({
+      record_type: 'test.assertion',
+      suite: 'retry_wilson_z196',
+      test_id: tc.id,
+      population: tc.population,
+      name: tc.name,
+      passed: tc.passed,
+      expected: tc.expected,
+      actual: tc.actual,
+      proof: tc.formulaProof,
+    });
+  }
+
+  // Reconciled outcomes.jsonl ledger lines
+  for (const row of reconciliation.rows) {
+    appendChainedRecord({
+      record_type: 'ledger.reconciliation',
+      line_number: row.lineNumber,
+      outcome_id: row.outcome_id,
+      expected_outcome_id: row.expected_outcome_id,
+      trace_id: row.trace_id,
+      task_id: row.task_id,
+      attempt_id: row.attempt_id,
+      verified: row.verified,
+      status: row.status,
+      digest_matched: row.digestMatched,
+      trace_id_matched: row.traceIdMatched,
+      task_id_matched: row.taskIdMatched,
+      linked_interactions: row.linkedInteractions,
+      linked_agent_events: row.linkedAgentEvents,
+      detail: row.detail,
+    });
+  }
+
+  // Live SQLite dual-population Wilson summaries (per_attempt & per_task)
+  for (const pop of wilsonSuite.livePopulations) {
+    appendChainedRecord({
+      record_type: 'population.wilson',
+      scope: pop.scopeLabel,
+      z: UAI_WILSON_Z,
+      per_attempt: pop.per_attempt,
+      per_task: pop.per_task,
+      policy_gate: pop.policyGate,
+    });
+  }
+
+  const payloadBody = lines.join('\n');
+  const payloadSha256 = sha256Hex(payloadBody);
+  const keyFingerprintSha256 = sha256Hex(signingKey).slice(0, 32);
+  const signatureHmacSha256 = hmacSha256Hex(
+    signingKey,
+    `${payloadSha256}:${prevHash}:${lines.length}`
+  );
+
+  // Terminal cryptographic signature record
+  const signatureEnvelope = {
+    seq: seq + 1,
+    record_type: 'audit.signature',
+    algorithm: 'HMAC-SHA256-CHAIN-v1',
+    signer_id: 'evr-uai1-deterministic-verifier',
+    key_fingerprint_sha256: keyFingerprintSha256,
+    signed_record_count: lines.length,
+    chain_tip_sha256: prevHash,
+    payload_sha256: payloadSha256,
+    signature_hmac_sha256: signatureHmacSha256,
+    signed_at: generatedAt,
+  };
+  lines.push(JSON.stringify(signatureEnvelope));
+
+  return {
+    filename: `uai1_crypto_join_audit_${reportId.slice(0, 8)}.signed.jsonl`,
+    jsonl: lines.join('\n') + '\n',
+    lineCount: lines.length,
+    reportId,
+    chainTipSha256: prevHash,
+    payloadSha256,
+    signatureHmacSha256,
+    keyFingerprintSha256,
+    totalAssertions,
+    passedAssertions,
+    allPassed,
+    generatedAt,
+  };
+}
+
+export function verifySignedAuditReportJsonl(
+  jsonlText: string,
+  signingKey = UAI_AUDIT_SIGNING_DOMAIN_KEY
+): SignedAuditVerificationResult {
+  const rawLines = jsonlText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  if (rawLines.length < 2) {
+    return {
+      valid: false,
+      verifiedLines: 0,
+      chainTipSha256: null,
+      signatureHmacSha256: null,
+      error: 'Audit JSONL must contain at least a header record and terminal signature record.',
+    };
+  }
+
+  const bodyLines = rawLines.slice(0, -1);
+  const sigLine = rawLines[rawLines.length - 1];
+
+  let prevHash = '0'.repeat(64);
+  for (let i = 0; i < bodyLines.length; i++) {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(bodyLines[i]) as Record<string, unknown>;
+    } catch (err) {
+      return {
+        valid: false,
+        verifiedLines: i,
+        chainTipSha256: prevHash,
+        signatureHmacSha256: null,
+        error: `Invalid JSON on line ${i + 1}: ${(err as Error).message}`,
+      };
+    }
+
+    const rowSha = parsed.row_sha256;
+    const claimedPrev = parsed.prev_sha256;
+    if (claimedPrev !== prevHash) {
+      return {
+        valid: false,
+        verifiedLines: i,
+        chainTipSha256: prevHash,
+        signatureHmacSha256: null,
+        error: `Hash chain break at line ${i + 1}: prev_sha256 mismatch.`,
+      };
+    }
+    const { row_sha256: _omit, ...withoutRowSha } = parsed;
+    const expectedRowSha = sha256Hex(canonicalJson(withoutRowSha));
+    if (rowSha !== expectedRowSha) {
+      return {
+        valid: false,
+        verifiedLines: i,
+        chainTipSha256: prevHash,
+        signatureHmacSha256: null,
+        error: `Tampered record digest at line ${i + 1}: row_sha256 mismatch.`,
+      };
+    }
+    prevHash = expectedRowSha;
+  }
+
+  let sigObj: Record<string, unknown>;
+  try {
+    sigObj = JSON.parse(sigLine) as Record<string, unknown>;
+  } catch (err) {
+    return {
+      valid: false,
+      verifiedLines: bodyLines.length,
+      chainTipSha256: prevHash,
+      signatureHmacSha256: null,
+      error: `Invalid signature JSON: ${(err as Error).message}`,
+    };
+  }
+
+  if (sigObj.record_type !== 'audit.signature') {
+    return {
+      valid: false,
+      verifiedLines: bodyLines.length,
+      chainTipSha256: prevHash,
+      signatureHmacSha256: null,
+      error: 'Final line is not an audit.signature record.',
+    };
+  }
+
+  const recomputedPayloadSha = sha256Hex(bodyLines.join('\n'));
+  const recomputedHmac = hmacSha256Hex(
+    signingKey,
+    `${recomputedPayloadSha}:${prevHash}:${bodyLines.length}`
+  );
+
+  if (
+    sigObj.chain_tip_sha256 !== prevHash ||
+    sigObj.payload_sha256 !== recomputedPayloadSha ||
+    sigObj.signed_record_count !== bodyLines.length ||
+    !constantTimeEquals(String(sigObj.signature_hmac_sha256 ?? ''), recomputedHmac)
+  ) {
+    return {
+      valid: false,
+      verifiedLines: bodyLines.length,
+      chainTipSha256: prevHash,
+      signatureHmacSha256: recomputedHmac,
+      error: 'HMAC-SHA256 signature envelope verification failed.',
+    };
+  }
+
+  return {
+    valid: true,
+    verifiedLines: rawLines.length,
+    chainTipSha256: prevHash,
+    signatureHmacSha256: recomputedHmac,
+    error: null,
+  };
+}
+
+export interface WalLedgerExportArtifact {
+  format: 'csv' | 'json';
+  filename: string;
+  mimeType: 'text/csv;charset=utf-8' | 'application/json;charset=utf-8';
+  content: string;
+  outcomeCount: number;
+  executionTraceCount: number;
+  totalRows: number;
+  artifactSha256: string;
+  generatedAt: string;
+}
+
+function escapeCsvCell(value: string | number | boolean | null | undefined): string {
+  if (value === null || value === undefined) return 'null';
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function exportWalEvidenceLedgerArtifact(
+  outcomes: StoredOutcome[],
+  streamFrames: ProcessedStreamFrame[],
+  format: 'csv' | 'json',
+  generatedAt = '2026-12-18T16:40:00.000Z'
+): WalLedgerExportArtifact {
+  const orderedOutcomes = [...outcomes].sort((a, b) => {
+    if (a.recorded_at !== b.recorded_at) return a.recorded_at.localeCompare(b.recorded_at);
+    return a.outcome_id.localeCompare(b.outcome_id);
+  });
+
+  const orderedTraces = [...streamFrames].sort((a, b) => a.frameNo - b.frameNo);
+
+  const summary = {
+    outcome_count: orderedOutcomes.length,
+    execution_trace_count: orderedTraces.length,
+    verified_true: orderedOutcomes.filter((o) => o.verified === true).length,
+    verified_false: orderedOutcomes.filter((o) => o.verified === false).length,
+    verified_null: orderedOutcomes.filter((o) => o.verified === null).length,
+    wal_conflicts_blocked: orderedTraces.filter((t) => t.stageReached === 'WAL_CONFLICT_NOOP').length,
+    allowlist_rejections: orderedTraces.filter((t) => t.stageReached === 'ALLOWLIST_REJECTED').length,
+  };
+
+  if (format === 'json') {
+    const bodyObj = {
+      schema_version: 'UAI-1-SQLITE-WAL-TRACE-EXPORT-v1',
+      engine_version: UAI_ENGINE_VERSION,
+      generated_at: generatedAt,
+      fsync_durable: true,
+      summary,
+      verification_outcomes: orderedOutcomes.map((row) => ({
+        record_kind: 'outcome_wal',
+        outcome_id: row.outcome_id,
+        trace_id: row.trace_id,
+        task_id: row.task_id,
+        attempt_id: row.attempt_id,
+        tier: row.tier,
+        model_id: row.model_id,
+        verified: row.verified,
+        payload_hash: row.payload_hash,
+        recorded_at: row.recorded_at,
+        notes: row.notes ?? '',
+      })),
+      execution_traces: orderedTraces.map((frame) => ({
+        record_kind: 'execution_trace',
+        frame_no: frame.frameNo,
+        stream_id: frame.streamId,
+        event_kind: frame.kind,
+        trace_id: frame.trace_id,
+        task_id: frame.task_id,
+        attempt_id: frame.attempt_id,
+        tool_name: frame.tool_name,
+        stage_reached: frame.stageReached,
+        http_status: frame.httpStatus,
+        digest_short: frame.digestShort,
+        committed_outcome_id: frame.committedOutcomeId ?? null,
+        emitted_at: frame.emittedAt,
+        summary: frame.summary,
+      })),
+    };
+
+    const bodyDigest = sha256Hex(canonicalJson(bodyObj));
+    const finalPayload = {
+      ...bodyObj,
+      artifact_sha256: bodyDigest,
+    };
+    const content = JSON.stringify(finalPayload, null, 2) + '\n';
+
+    return {
+      format: 'json',
+      filename: `sqlite_wal_evidence_ledger_${bodyDigest.slice(0, 8)}.json`,
+      mimeType: 'application/json;charset=utf-8',
+      content,
+      outcomeCount: orderedOutcomes.length,
+      executionTraceCount: orderedTraces.length,
+      totalRows: orderedOutcomes.length + orderedTraces.length,
+      artifactSha256: bodyDigest,
+      generatedAt,
+    };
+  }
+
+  const headerCols = [
+    'record_kind',
+    'seq_or_id',
+    'trace_id',
+    'task_id',
+    'attempt_id',
+    'tier_or_tool',
+    'verified',
+    'stage_reached',
+    'http_status',
+    'recorded_at',
+    'notes_or_summary',
+  ];
+
+  const rows: string[] = [headerCols.join(',')];
+
+  for (const row of orderedOutcomes) {
+    rows.push(
+      [
+        'outcome_wal',
+        row.outcome_id,
+        row.trace_id,
+        row.task_id,
+        row.attempt_id,
+        row.tier,
+        row.verified,
+        'WAL_COMMITTED',
+        201,
+        row.recorded_at,
+        row.notes ?? '',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  for (const frame of orderedTraces) {
+    rows.push(
+      [
+        'execution_trace',
+        frame.committedOutcomeId ?? `${frame.streamId}#${frame.frameNo}`,
+        frame.trace_id,
+        frame.task_id,
+        frame.attempt_id,
+        frame.tool_name,
+        null,
+        frame.stageReached,
+        frame.httpStatus,
+        frame.emittedAt,
+        frame.summary,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+
+  const content = rows.join('\n') + '\n';
+  const artifactSha256 = sha256Hex(content);
+
+  return {
+    format: 'csv',
+    filename: `sqlite_wal_evidence_ledger_${artifactSha256.slice(0, 8)}.csv`,
+    mimeType: 'text/csv;charset=utf-8',
+    content,
+    outcomeCount: orderedOutcomes.length,
+    executionTraceCount: orderedTraces.length,
+    totalRows: orderedOutcomes.length + orderedTraces.length,
+    artifactSha256,
+    generatedAt,
+  };
+}
+
+
 
 

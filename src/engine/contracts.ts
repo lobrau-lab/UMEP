@@ -571,6 +571,16 @@ export const DOMAIN_MAPPINGS: DomainMapping[] = [
     ecosystemBoundary: 'Domain-locked English & Code specialization pipeline with server-side Gemini synthesis and standalone local export bundle',
     minLevel: 'standard',
   },
+  {
+    number: '16',
+    id: 'sia',
+    name: 'Sovereign Intelligence Architecture (SIA-F1 & CECI)',
+    shortName: '16. SIA-F1 & CECI',
+    group: 'control',
+    subEngines: ['UCRE / CECI 6-Layer Engine', 'USM / UEC / SEVE / URI', 'UAES P0–P4 & Python Lineage'],
+    ecosystemBoundary: 'Connective foundation unifying Nova-Claw, EVRD, UMEP, Local Spark, dtevolve, UAI, and Obsidian under verified execution contracts',
+    minLevel: 'standard',
+  },
 ];
 
 export const HARDWARE_NODES: HardwareNodeProfile[] = [

@@ -25,10 +25,13 @@ export type TrainingMethod =
   | 'dpo'
   | 'grpo';
 
+export type LanguageCreationPolicy = 'english_code_only' | 'multilingual_legacy';
+
 export interface ArchitectureConfig {
   name: string;
   ownerId: string;
   family: ArchitectureFamily;
+  languagePolicy?: LanguageCreationPolicy;
   numLayers: number;
   hiddenDim: number;
   intermediateDim: number;
@@ -81,13 +84,64 @@ export interface MemoryBreakdown {
   fitsM5Default24Gb: boolean;
   fitsM5Sysctl26Gb: boolean;
   fitsRtx5070_12Gb: boolean;
+  fits20GbPool: boolean;
   m5Verdict: 'Fits Comfortably' | 'Tight (Use sysctl 26 GB or reduce layers)' | 'Impossible (OOM / SSD Swap)';
   rtx5070Verdict: 'Fits' | 'Exceeds 12 GB VRAM';
   recommendCloudOffload: boolean;
   cloudOffloadReason?: string;
 }
 
+export interface EnglishCodeGenesisAnalysis {
+  isEnglishCodeLocked: boolean;
+  multilingualBaselineVocab: number;
+  currentVocabSize: number;
+  currentEmbedParams: number;
+  multilingualEmbedParams: number;
+  reclaimedParams: number;
+  computeParams: number;
+  totalParams: number;
+  computeParamSharePct: number;
+  multilingualComputeSharePct: number;
+  paramsPerLayer: number;
+  extraLayersReinvestable: number;
+  extraMlpWidthReinvestable: number;
+  zeroForeignTokensEnforced: boolean;
+}
+
 export const ARCHITECTURE_PRESETS: Record<string, ArchitectureConfig> = {
+  'english-code-8b-maxcap': {
+    name: 'English-Code-8B-ZeroForeign-MaxCap',
+    ownerId: 'umep-owner@local',
+    family: 'dense_transformer',
+    languagePolicy: 'english_code_only',
+    numLayers: 36,
+    hiddenDim: 4096,
+    intermediateDim: 14336,
+    numHeads: 32,
+    numKvHeads: 8,
+    vocabSize: 32768,
+    contextLength: 32768,
+    activation: 'SwiGLU',
+    normalization: 'QKNorm+RMSNorm',
+    positionalEncoding: 'RoPE',
+    attentionMechanism: 'GQA',
+    tieWordEmbeddings: true,
+    initMethod: 'Scaled-Normal',
+    isMoE: false,
+    totalExperts: 1,
+    activeExperts: 1,
+    ssmRatio: 0,
+    stateDim: 0,
+    basePrecision: 'mlx_4bit',
+    trainingMethod: 'qlora_4bit',
+    loraRank: 32,
+    batchSize: 1,
+    trainSeqLen: 4096,
+    gradCheckpoint: true,
+    maskPrompt: true,
+    numTrainedLayers: 16,
+    grpoGroupSize: 4,
+  },
   'gemma3-12b-bf16': {
     name: 'Gemma-3-12B-IT-BF16',
     ownerId: 'umep-owner@local',
@@ -263,6 +317,18 @@ export function validateArchitectureConfig(cfg: ArchitectureConfig): Architectur
   if (cfg.vocabSize < 256) {
     errors.push('Vocabulary size must be at least 256 to preserve byte-fallback pathways.');
   }
+  if (cfg.languagePolicy === 'english_code_only') {
+    if (cfg.vocabSize > 65536) {
+      errors.push(
+        `English + Code-Only creation policy blocks vocabSize=${cfg.vocabSize.toLocaleString()} (> 65,536) to eliminate foreign-language & translation table overhead. Use 32,768 or 49,152 English+Code BPE tokens.`
+      );
+    }
+    if (cfg.vocabSize % 64 !== 0) {
+      warnings.push(
+        `English + Code-Only vocab (${cfg.vocabSize}) is not a multiple of 64; pad to ${Math.ceil(cfg.vocabSize / 64) * 64} for optimal GPU/ANE tensor core alignment.`
+      );
+    }
+  }
   if (cfg.basePrecision === 'fp8') {
     warnings.push(
       'Apple Silicon M5 lacks native FP8 training hardware and silently upcasts to BF16/FP32. Do not debug Blackwell FP8/FP4 quantization stability on M5.'
@@ -346,6 +412,122 @@ export function calculateParameterCounts(cfg: ArchitectureConfig): {
   return {
     totalParams: Math.round(embedParams + lmHeadParams + totalLayerParams + H),
     activeParams: Math.round(embedParams + lmHeadParams + activeLayerParams + H),
+  };
+}
+
+/**
+ * Quantifies how many embedding parameters are reclaimed by locking a newly created LLM
+ * strictly to English + Code/Programming (zero foreign languages, zero translation tables),
+ * and calculates exact transformer depth (+layers) or MLP width (+d_ff) gained inside the same budget.
+ */
+export function analyzeEnglishCodeGenesisCapacity(
+  cfg: ArchitectureConfig,
+  multilingualBaselineVocab = 262144
+): EnglishCodeGenesisAnalysis {
+  const { totalParams } = calculateParameterCounts(cfg);
+  const H = cfg.hiddenDim;
+  const I = cfg.intermediateDim;
+  const embedMatrices = cfg.tieWordEmbeddings ? 1 : 2;
+  const currentEmbedParams = cfg.vocabSize * H * embedMatrices;
+  const multilingualEmbedParams = multilingualBaselineVocab * H * embedMatrices;
+  const reclaimedParams = Math.max(0, multilingualEmbedParams - currentEmbedParams);
+  const computeParams = Math.max(1, totalParams - currentEmbedParams);
+  const computeParamSharePct = Number(((computeParams / Math.max(1, totalParams)) * 100).toFixed(1));
+  const multilingualTotal = computeParams + multilingualEmbedParams;
+  const multilingualComputeSharePct = Number(
+    ((computeParams / Math.max(1, multilingualTotal)) * 100).toFixed(1)
+  );
+
+  // Exact per-layer parameter footprint for reinvestment math
+  const headDim = H / Math.max(1, cfg.numHeads);
+  const kvDim = headDim * cfg.numKvHeads;
+  const attnPerLayer = 2 * H * H + 2 * H * kvDim;
+  const isGated = cfg.activation === 'SwiGLU' || cfg.activation === 'GeGLU';
+  const ffnMult = isGated ? 3 : 2;
+  const isMoe = cfg.isMoE || cfg.family === 'moe_transformer';
+  const ffnPerLayer = isMoe
+    ? ffnMult * H * I * cfg.totalExperts + H * cfg.totalExperts
+    : ffnMult * H * I;
+  const paramsPerLayer = Math.max(1, Math.round(attnPerLayer + ffnPerLayer + 2 * H));
+
+  const extraLayersReinvestable = Math.floor(reclaimedParams / paramsPerLayer);
+  const mlpDenom = Math.max(1, cfg.numLayers * ffnMult * H * (isMoe ? cfg.totalExperts : 1));
+  const rawExtraMlp = Math.floor(reclaimedParams / mlpDenom);
+  const extraMlpWidthReinvestable = Math.floor(rawExtraMlp / 256) * 256;
+
+  return {
+    isEnglishCodeLocked: cfg.languagePolicy === 'english_code_only',
+    multilingualBaselineVocab,
+    currentVocabSize: cfg.vocabSize,
+    currentEmbedParams,
+    multilingualEmbedParams,
+    reclaimedParams,
+    computeParams,
+    totalParams,
+    computeParamSharePct,
+    multilingualComputeSharePct,
+    paramsPerLayer,
+    extraLayersReinvestable,
+    extraMlpWidthReinvestable,
+    zeroForeignTokensEnforced:
+      cfg.languagePolicy === 'english_code_only' && cfg.vocabSize <= 65536,
+  };
+}
+
+/**
+ * Converts a model genesis config to strict English + Code-Only (zero foreign languages)
+ * and reinvests reclaimed embedding parameters directly into deeper transformer layers or wider MLP.
+ */
+export function applyEnglishCodeOnlyMaxCapacity(
+  cfg: ArchitectureConfig,
+  targetVocab: 32768 | 49152 = 32768,
+  reinvestInto: 'layers' | 'mlp' = 'layers'
+): {
+  nextConfig: ArchitectureConfig;
+  reclaimedParams: number;
+  addedLayers: number;
+  addedMlpWidth: number;
+} {
+  const prevVocab = cfg.vocabSize;
+  const embedMatrices = cfg.tieWordEmbeddings ? 1 : 2;
+  const reclaimedFromShrink = Math.max(0, (prevVocab - targetVocab) * cfg.hiddenDim * embedMatrices);
+  const analysis = analyzeEnglishCodeGenesisCapacity(
+    { ...cfg, languagePolicy: 'english_code_only', vocabSize: targetVocab },
+    Math.max(prevVocab, 262144)
+  );
+
+  // Use actual shrink delta if coming from a multilingual vocab, otherwise keep existing depth/width
+  const effectiveReclaimed = reclaimedFromShrink;
+  let addedLayers = 0;
+  let addedMlpWidth = 0;
+  let nextLayers = cfg.numLayers;
+  let nextIntermediate = cfg.intermediateDim;
+
+  if (effectiveReclaimed > 0) {
+    if (reinvestInto === 'layers') {
+      addedLayers = Math.min(160 - cfg.numLayers, Math.floor(effectiveReclaimed / analysis.paramsPerLayer));
+      nextLayers = cfg.numLayers + addedLayers;
+    } else {
+      const isGated = cfg.activation === 'SwiGLU' || cfg.activation === 'GeGLU';
+      const ffnMult = isGated ? 3 : 2;
+      const isMoe = cfg.isMoE || cfg.family === 'moe_transformer';
+      const mlpDenom = Math.max(1, cfg.numLayers * ffnMult * cfg.hiddenDim * (isMoe ? cfg.totalExperts : 1));
+      addedMlpWidth = Math.floor(Math.floor(effectiveReclaimed / mlpDenom) / 256) * 256;
+      nextIntermediate = Math.min(65536, cfg.intermediateDim + addedMlpWidth);
+    }
+  }
+
+  return {
+    nextConfig: {
+      ...cfg,
+      languagePolicy: 'english_code_only',
+      vocabSize: targetVocab,
+      numLayers: nextLayers,
+      intermediateDim: nextIntermediate,
+    },
+    reclaimedParams: effectiveReclaimed,
+    addedLayers,
+    addedMlpWidth,
   };
 }
 
@@ -436,6 +618,7 @@ export function estimateMemoryFootprint(cfg: ArchitectureConfig): MemoryBreakdow
   const fitsM5Default24Gb = totalTrainingPeakGb <= 24.0;
   const fitsM5Sysctl26Gb = totalTrainingPeakGb <= 26.0;
   const fitsRtx5070_12Gb = totalTrainingPeakGb <= 11.4;
+  const fits20GbPool = totalTrainingPeakGb <= 19.2;
 
   let m5Verdict: MemoryBreakdown['m5Verdict'];
   if (fitsM5Default24Gb) {
@@ -474,6 +657,7 @@ export function estimateMemoryFootprint(cfg: ArchitectureConfig): MemoryBreakdow
     fitsM5Default24Gb,
     fitsM5Sysctl26Gb,
     fitsRtx5070_12Gb,
+    fits20GbPool,
     m5Verdict,
     rtx5070Verdict: fitsRtx5070_12Gb ? 'Fits' : 'Exceeds 12 GB VRAM',
     recommendCloudOffload,
@@ -669,7 +853,9 @@ export function createEngineeringSubjectFromArchitecture(
       version: '0.1.0-init',
       architectureId: `${cfg.family}_${cfg.attentionMechanism.toLowerCase()}`,
       architectureVersion: '1.0.0',
-      family: `${cfg.family} (${cfg.attentionMechanism} · ${cfg.activation} · ${cfg.normalization})`,
+      family: `${cfg.family} (${cfg.attentionMechanism} · ${cfg.activation} · ${cfg.normalization}${
+        cfg.languagePolicy === 'english_code_only' ? ' · English+Code Only' : ''
+      })`,
     },
     artifacts: [
       {
@@ -699,6 +885,8 @@ export function createEngineeringSubjectFromArchitecture(
       'umep.architecture': {
         schemaUri: 'cas://schemas/architecture-config-1.0.schema.json',
         payload: {
+          languagePolicy: cfg.languagePolicy ?? 'multilingual_legacy',
+          foreignLanguagesAllowed: cfg.languagePolicy !== 'english_code_only',
           numLayers: cfg.numLayers,
           hiddenDim: cfg.hiddenDim,
           intermediateDim: cfg.intermediateDim,

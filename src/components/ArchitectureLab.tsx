@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import {
   ARCHITECTURE_PRESETS,
+  analyzeEnglishCodeGenesisCapacity,
+  applyEnglishCodeOnlyMaxCapacity,
   computeModelOwnersHash,
   createEngineeringSubjectFromArchitecture,
   estimateMemoryFootprint,
@@ -53,14 +55,37 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedOwnerHash, setCopiedOwnerHash] = useState(false);
   const [createdSubject, setCreatedSubject] = useState<EngineeringSubject | null>(null);
+  const [reinvestNotice, setReinvestNotice] = useState<string | null>(null);
 
   const validation = useMemo(() => validateArchitectureConfig(config), [config]);
   const memory = useMemo(() => estimateMemoryFootprint(config), [config]);
+  const genesisAnalysis = useMemo(() => analyzeEnglishCodeGenesisCapacity(config), [config]);
   const mlxCommand = useMemo(() => generateMlxPlaybookCommand(config, memory), [config, memory]);
   const specHashPreview = useMemo(
     () => computeModelOwnersHash(config, 'SEALED_AT_MODEL_GENERATION'),
     [config]
   );
+
+  const handleReinvestCapacity = (targetVocab: 32768 | 49152, reinvestInto: 'layers' | 'mlp') => {
+    const res = applyEnglishCodeOnlyMaxCapacity(config, targetVocab, reinvestInto);
+    setCreatedSubject(null);
+    setConfig(res.nextConfig);
+    if (res.reclaimedParams > 0) {
+      const gained =
+        reinvestInto === 'layers'
+          ? `+${res.addedLayers} transformer layers`
+          : `+${res.addedMlpWidth.toLocaleString()} MLP width (d_ff)`;
+      setReinvestNotice(
+        `Locked English + Code Only (${targetVocab.toLocaleString()} vocab, zero foreign languages): reclaimed ${formatParams(
+          res.reclaimedParams
+        )} embedding params and reinvested into ${gained}.`
+      );
+    } else {
+      setReinvestNotice(
+        `Locked English + Code Only (${targetVocab.toLocaleString()} vocab, zero foreign languages). Embedding capacity is already maximized for compute.`
+      );
+    }
+  };
 
   const update = <K extends keyof ArchitectureConfig>(key: K, val: ArchitectureConfig[K]) => {
     setCreatedSubject(null);
@@ -321,6 +346,137 @@ export const ArchitectureLab: React.FC<ArchitectureLabProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Architecture & Training Configurator */}
         <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-6">
+          {/* Strict English + Code-Only Genesis Lock & Max Parameter Reinvestment */}
+          <div
+            data-testid="english-code-genesis-panel"
+            className="rounded-lg border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/25 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                  Zero-Foreign-Language Model Creation · Max Compute Parameters
+                </div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50 mt-0.5">
+                  English + Code-Only Genesis Policy (No Translation Overhead)
+                </h2>
+              </div>
+              <div className="inline-flex items-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5 text-[11px] font-mono">
+                <button
+                  type="button"
+                  data-testid="genesis-policy-english-code"
+                  onClick={() => {
+                    setCreatedSubject(null);
+                    setConfig((prev) => ({
+                      ...prev,
+                      languagePolicy: 'english_code_only',
+                      vocabSize: prev.vocabSize > 65536 ? 32768 : prev.vocabSize,
+                    }));
+                  }}
+                  className={`px-2.5 py-1 rounded transition-colors ${
+                    genesisAnalysis.isEnglishCodeLocked
+                      ? 'bg-blue-700 text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  English + Code Only
+                </button>
+                <button
+                  type="button"
+                  data-testid="genesis-policy-multilingual"
+                  onClick={() => {
+                    setCreatedSubject(null);
+                    setConfig((prev) => ({ ...prev, languagePolicy: 'multilingual_legacy' }));
+                  }}
+                  className={`px-2.5 py-1 rounded transition-colors ${
+                    !genesisAnalysis.isEnglishCodeLocked
+                      ? 'bg-slate-800 text-white font-semibold'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Legacy Multilingual
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400">
+                  Compute Param Share
+                </div>
+                <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {genesisAnalysis.computeParamSharePct}%
+                </div>
+                <div className="text-[10px] font-mono text-slate-500">
+                  vs {genesisAnalysis.multilingualComputeSharePct}% multilingual
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400">
+                  Reclaimed vs 262k
+                </div>
+                <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-blue-700 dark:text-blue-400">
+                  +{formatParams(genesisAnalysis.reclaimedParams)}
+                </div>
+                <div className="text-[10px] font-mono text-slate-500">
+                  0 foreign / translation tok
+                </div>
+              </div>
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400">
+                  Max Reinvestment
+                </div>
+                <div className="mt-0.5 text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  +{genesisAnalysis.extraLayersReinvestable}L / +{genesisAnalysis.extraMlpWidthReinvestable}
+                </div>
+                <div className="text-[10px] font-mono text-slate-500">
+                  layers or MLP d_ff gain
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="reinvest-layers-btn"
+                onClick={() => handleReinvestCapacity(32768, 'layers')}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors"
+              >
+                Lock 32k Eng+Code &amp; Reinvest into +Layers
+              </button>
+              <button
+                type="button"
+                data-testid="reinvest-mlp-btn"
+                onClick={() => handleReinvestCapacity(49152, 'mlp')}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-blue-600/60 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+              >
+                Lock 49k Eng+Code &amp; Reinvest into +MLP
+              </button>
+              <button
+                type="button"
+                data-testid="preset-eng-code-8b-btn"
+                onClick={() => {
+                  setCreatedSubject(null);
+                  setReinvestNotice(
+                    'Loaded English-Code-8B-ZeroForeign-MaxCap (32,768 vocab · 0 foreign tokens · fits 20 GB RAM QLoRA pool).'
+                  );
+                  setConfig(ARCHITECTURE_PRESETS['english-code-8b-maxcap']);
+                }}
+                className="px-2.5 py-1.5 text-xs font-mono rounded-md border border-emerald-600/50 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 transition-colors"
+              >
+                Load English-Code-8B (20 GB Ready)
+              </button>
+            </div>
+
+            {reinvestNotice && (
+              <div
+                data-testid="genesis-reinvest-notice"
+                className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded px-2.5 py-1.5"
+              >
+                {reinvestNotice}
+              </div>
+            )}
+          </div>
+
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
               Structural Dimensions &amp; Layer Composition

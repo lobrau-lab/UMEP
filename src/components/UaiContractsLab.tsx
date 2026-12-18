@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   StepForward,
   Terminal,
+  Upload,
 } from 'lucide-react';
 import {
   DEFAULT_AUTHORITY_RULES,
@@ -31,27 +32,45 @@ import {
   UaiOutcomeStore,
   aggregateOutcomes,
   applyLiveStreamEvent,
+  buildSignedCryptoJoinAuditReportJsonl,
   compareEuclideanConventions,
+  createAdversarialOutcomesJsonl,
   deriveOutcomeId,
   deriveSubseed,
   evaluateAuthority,
+  evaluateDualPopulationWilsonScenario,
+  exportWalEvidenceLedgerArtifact,
   generateEvrUai1SpecArtifacts,
   ingestToolCompleted,
+  reconcileOutcomesJsonl,
   reconstructTrace,
   runCryptoJoinAndRetrySuite,
+  runRetryWilsonTestSuite,
   runUai1ConformanceSuite,
   sha256Hex,
   splitMix64Sequence,
+  verifySignedAuditReportJsonl,
   type AuthorityFacts,
   type ConformanceCheckResult,
   type CryptoJoinRetrySuiteReport,
   type CryptoRetryCategory,
+  type DualPopulationWilsonScenarioInput,
   type OutcomeSubmission,
   type OutcomeSubmitResult,
+  type OutcomesJsonlFaultPreset,
   type ProcessedStreamFrame,
+  type SignedAuditReportExport,
+  type WalLedgerExportArtifact,
 } from '../engine/uai';
+import { EvrUcgiArchitecturePanel } from './EvrUcgiArchitecturePanel';
 
-type UaiFocusTab = 'outcomes' | 'crypto_retry' | 'telemetry' | 'authority' | 'evr_spec';
+type UaiFocusTab =
+  | 'outcomes'
+  | 'crypto_retry'
+  | 'telemetry'
+  | 'authority'
+  | 'evr_spec'
+  | 'evr_ucgi';
 
 const TOOL_TEST_PRESETS: Record<
   string,
@@ -259,13 +278,35 @@ export const UaiContractsLab: React.FC = () => {
   const [streamSpeedMs, setStreamSpeedMs] = useState<900 | 450>(900);
   const [streamFrames, setStreamFrames] = useState<ProcessedStreamFrame[]>([]);
   const [latestCommittedId, setLatestCommittedId] = useState<string | null>(null);
+  const [lastWalExport, setLastWalExport] = useState<WalLedgerExportArtifact | null>(null);
+  const [walImportNotice, setWalImportNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const walFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Tab 2: Cryptographic Outcome Join & Retry-Aware Aggregation Test Suite state
+  // Tab 2: Cryptographic Outcome Join, outcomes.jsonl Reconciliation & Retry-Aware Wilson (z=1.96) state
   const [cryptoSuiteReport, setCryptoSuiteReport] = useState<CryptoJoinRetrySuiteReport>(() =>
     runCryptoJoinAndRetrySuite()
   );
   const [cryptoCategoryFilter, setCryptoCategoryFilter] = useState<'ALL' | CryptoRetryCategory>('ALL');
   const [selectedTestId, setSelectedTestId] = useState<string>('CJ-01');
+  const [wilsonPopulationFilter, setWilsonPopulationFilter] = useState<
+    'ALL' | 'per_attempt' | 'per_task' | 'both'
+  >('ALL');
+  const [wilsonThreshold, setWilsonThreshold] = useState<number>(0.85);
+  const [wilsonSandbox, setWilsonSandbox] = useState<DualPopulationWilsonScenarioInput>({
+    tasksPassingFirstTry: 1,
+    tasksPassingOnRetry: 2,
+    failedRetriesPerRecoveredTask: 2,
+    tasksFailingAllAttempts: 0,
+    attemptsPerFailedTask: 2,
+    unverifiedTasks: 1,
+    threshold: 0.85,
+  });
+  const [jsonlFaultPreset, setJsonlFaultPreset] = useState<OutcomesJsonlFaultPreset>('clean');
+  const [lastSignedExport, setLastSignedExport] = useState<SignedAuditReportExport | null>(null);
+  const [showSignedPreview, setShowSignedPreview] = useState<boolean>(false);
 
   // Tab 3: Tool allowlist & Trace reconstructor state
   const [toolPresetKey, setToolPresetKey] = useState<string>('clean_verifier');
@@ -331,6 +372,41 @@ export const UaiContractsLab: React.FC = () => {
   }, [store, storeVersion]);
 
   const aggregation = useMemo(() => aggregateOutcomes(storedRows, 0.85), [storedRows]);
+
+  const retryWilsonReport = useMemo(
+    () => runRetryWilsonTestSuite(storedRows, wilsonThreshold),
+    [storedRows, wilsonThreshold]
+  );
+
+  const wilsonSandboxResult = useMemo(
+    () =>
+      evaluateDualPopulationWilsonScenario({
+        ...wilsonSandbox,
+        threshold: wilsonThreshold,
+      }),
+    [wilsonSandbox, wilsonThreshold]
+  );
+
+  const outcomesJsonlText = useMemo(
+    () => createAdversarialOutcomesJsonl(storedRows, jsonlFaultPreset),
+    [storedRows, jsonlFaultPreset]
+  );
+
+  const outcomesReconciliation = useMemo(
+    () =>
+      reconcileOutcomesJsonl({
+        jsonlText: outcomesJsonlText,
+        expectedOutcomes: storedRows,
+        interactions: SEED_INTERACTIONS,
+        agentEvents: SEED_AGENT_EVENTS,
+      }),
+    [outcomesJsonlText, storedRows]
+  );
+
+  const signedAuditVerification = useMemo(
+    () => (lastSignedExport ? verifySignedAuditReportJsonl(lastSignedExport.jsonl) : null),
+    [lastSignedExport]
+  );
 
   const previewDerivedId = useMemo(
     () => deriveOutcomeId(subTraceId, subTaskId, subAttemptId),
@@ -457,6 +533,23 @@ export const UaiContractsLab: React.FC = () => {
     window.setTimeout(() => setCopiedKey(null), 1500);
   };
 
+  const handleExportSignedAuditJsonl = () => {
+    const exported = buildSignedCryptoJoinAuditReportJsonl({
+      cryptoSuite: cryptoSuiteReport,
+      reconciliation: outcomesReconciliation,
+      wilsonSuite: retryWilsonReport,
+      faultPreset: jsonlFaultPreset,
+    });
+    setLastSignedExport(exported);
+    const blob = new Blob([exported.jsonl], { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = exported.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleDownloadSpecBundle = () => {
     const markdown = [
       '# EVR Universe — UAI-1 Implementation Specification',
@@ -505,10 +598,11 @@ export const UaiContractsLab: React.FC = () => {
           {(
             [
               { id: 'outcomes', label: 'SQLite Ledger & Live Stream' },
-              { id: 'crypto_retry', label: 'Crypto Join & Retry Suite' },
+              { id: 'crypto_retry', label: 'Crypto Join & Wilson Suite' },
               { id: 'telemetry', label: 'Tool Allowlist & Traces' },
               { id: 'authority', label: 'Authority Gate & Math' },
               { id: 'evr_spec', label: 'EVR Go/SQLite Spec' },
+              { id: 'evr_ucgi', label: 'EVR Ω & UCGI' },
             ] as const
           ).map((tab) => (
             <button
@@ -1179,7 +1273,7 @@ export const UaiContractsLab: React.FC = () => {
 
           {/* Stored Append-Only Outcome Ledger Table */}
           <section className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
                   Durable Outcome Ledger (outcomes.jsonl + SQLite WAL Contract)
@@ -1189,10 +1283,185 @@ export const UaiContractsLab: React.FC = () => {
                   per_task deterministically selects attempt 1 by numeric attempt_id.
                 </p>
               </div>
-              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {storedRows.length} rows · fsync=true
-              </span>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {storedRows.length} outcomes · {streamFrames.length} traces · fsync=true
+                </span>
+                <input
+                  ref={walFileInputRef}
+                  type="file"
+                  accept=".jsonl,.json,.txt"
+                  className="hidden"
+                  aria-label="Import external outcomes JSONL file"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const raw = await file.text();
+                      const lines = raw
+                        .replace(/\r\n/g, '\n')
+                        .split('\n')
+                        .map((l) => l.trim())
+                        .filter(Boolean);
+                      let parsedItems: unknown[] = [];
+                      if (lines.length === 1 && lines[0].startsWith('[')) {
+                        const arr = JSON.parse(raw);
+                        if (Array.isArray(arr)) parsedItems = arr;
+                      } else {
+                        for (const line of lines) {
+                          parsedItems.push(JSON.parse(line));
+                        }
+                      }
+                      let created = 0;
+                      let idempotent = 0;
+                      let rejected = 0;
+                      for (const item of parsedItems.slice(0, 200)) {
+                        if (!item || typeof item !== 'object') {
+                          rejected++;
+                          continue;
+                        }
+                        const rec = item as Partial<OutcomeSubmission> & {
+                          verified_pass?: boolean | null;
+                        };
+                        const resolvedVerified =
+                          rec.verified === true || rec.verified === false || rec.verified === null
+                            ? rec.verified
+                            : rec.verified_pass === true ||
+                              rec.verified_pass === false ||
+                              rec.verified_pass === null
+                            ? rec.verified_pass
+                            : null;
+                        const result = store.submit({
+                          outcome_id: typeof rec.outcome_id === 'string' ? rec.outcome_id : undefined,
+                          trace_id: typeof rec.trace_id === 'string' ? rec.trace_id : SEED_TRACE_A,
+                          task_id: typeof rec.task_id === 'string' ? rec.task_id : `imported-${Date.now()}`,
+                          attempt_id: typeof rec.attempt_id === 'number' ? rec.attempt_id : 0,
+                          tier: typeof rec.tier === 'string' ? rec.tier : 'local_rtx5070_12b',
+                          model_id:
+                            typeof rec.model_id === 'string' && rec.model_id.trim()
+                              ? rec.model_id.trim()
+                              : 'gemma3-12b-en-code',
+                          verified: resolvedVerified,
+                          verifier_event_seq:
+                            typeof rec.verifier_event_seq === 'number' ? rec.verifier_event_seq : null,
+                          engine_version:
+                            typeof rec.engine_version === 'string' ? rec.engine_version : UAI_ENGINE_VERSION,
+                          config_version:
+                            typeof rec.config_version === 'string' ? rec.config_version : 'v1.0.0-imported',
+                          config_sha256:
+                            typeof rec.config_sha256 === 'string' && rec.config_sha256.length === 64
+                              ? rec.config_sha256
+                              : DEMO_CONFIG_SHA256,
+                          recorded_at:
+                            typeof rec.recorded_at === 'string' ? rec.recorded_at : new Date().toISOString(),
+                          notes: typeof rec.notes === 'string' ? rec.notes : `Imported from ${file.name}`,
+                        });
+                        if (result.status === 201) created++;
+                        else if (result.status === 200) idempotent++;
+                        else rejected++;
+                      }
+                      setStoreVersion((v) => v + 1);
+                      setWalImportNotice({
+                        kind: created + idempotent > 0 ? 'success' : 'error',
+                        text: `Imported ${file.name}: ${created} committed (201), ${idempotent} idempotent (200), ${rejected} rejected (409/422).`,
+                      });
+                    } catch {
+                      setWalImportNotice({
+                        kind: 'error',
+                        text: `Failed to parse ${file.name} as valid JSONL or JSON array of UAI-1 outcomes.`,
+                      });
+                    } finally {
+                      e.target.value = '';
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="uai-wal-import-jsonl-btn"
+                  onClick={() => walFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import JSONL</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="uai-wal-export-csv-btn"
+                  onClick={() => {
+                    const artifact = exportWalEvidenceLedgerArtifact(
+                      storedRows,
+                      streamFrames,
+                      'csv',
+                      new Date().toISOString()
+                    );
+                    setLastWalExport(artifact);
+                    const blob = new Blob([artifact.content], { type: artifact.mimeType });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = artifact.filename;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="uai-wal-export-json-btn"
+                  onClick={() => {
+                    const artifact = exportWalEvidenceLedgerArtifact(
+                      storedRows,
+                      streamFrames,
+                      'json',
+                      new Date().toISOString()
+                    );
+                    setLastWalExport(artifact);
+                    const blob = new Blob([artifact.content], { type: artifact.mimeType });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = artifact.filename;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export JSON</span>
+                </button>
+              </div>
             </div>
+
+            {walImportNotice && (
+              <div
+                data-testid="uai-wal-import-receipt"
+                className={`px-3 py-2 rounded-md border text-xs font-mono ${
+                  walImportNotice.kind === 'success'
+                    ? 'border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 text-blue-800 dark:text-blue-300'
+                    : 'border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {walImportNotice.text}
+              </div>
+            )}
+
+            {lastWalExport && (
+              <div
+                data-testid="uai-wal-export-receipt"
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs font-mono"
+              >
+                <span className="text-emerald-800 dark:text-emerald-300">
+                  Exported {lastWalExport.filename} ({lastWalExport.outcomeCount} outcomes +{' '}
+                  {lastWalExport.executionTraceCount} execution traces)
+                </span>
+                <span className="text-slate-600 dark:text-slate-400">
+                  SHA-256: {lastWalExport.artifactSha256.slice(0, 16)}…
+                </span>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table data-testid="uai-outcome-ledger-table" className="w-full text-xs border-collapse">
@@ -1263,198 +1532,771 @@ export const UaiContractsLab: React.FC = () => {
         </div>
       )}
 
-      {/* TAB 2: UAI-1 Cryptographic Outcome Join & Retry-Aware Aggregation Test Suite */}
+      {/* TAB 2: Cryptographic Outcome Join, Retry-Aware Wilson (z=1.96) & Signed JSONL Export */}
       {activeTab === 'crypto_retry' && (
-        <section
-          data-testid="uai-crypto-retry-suite"
-          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5"
-        >
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
-                UAI-1 Cryptographic Outcome Join &amp; Retry-Aware Aggregation Test Suite
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Executable verification of canonical JSON-array outcome_id derivation, asymmetric
-                3-log trace joins, non-mutating 409/422 guards, clock-skew retry selection, and
-                Wilson z={UAI_WILSON_Z} aggregation boundaries.
-              </p>
+        <div className="space-y-6">
+          {/* Primary Suite Section: Cryptographic Outcome Join & Retry-Aware Aggregation + Signed Export */}
+          <section
+            data-testid="uai-crypto-retry-suite"
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
+                  UAI-1 Cryptographic Outcome Join &amp; Retry-Aware Aggregation Test Suite
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Executable verification of canonical JSON-array outcome_id derivation, asymmetric
+                  3-log trace joins, non-mutating 409/422 guards, clock-skew retry selection, and
+                  Wilson z={UAI_WILSON_Z} aggregation boundaries.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  aria-label="Filter test category"
+                  className="inline-flex items-center gap-1 p-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+                >
+                  {(
+                    [
+                      { id: 'ALL', label: `All (${cryptoSuiteReport.total})` },
+                      { id: 'CRYPTO_JOIN', label: 'Crypto Join (4)' },
+                      { id: 'RETRY_AGGREGATION', label: 'Retry Aggregation (4)' },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-testid={`uai-suite-filter-${cat.id}`}
+                      onClick={() => setCryptoCategoryFilter(cat.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        cryptoCategoryFilter === cat.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="uai-run-crypto-suite-btn"
+                  onClick={() => setCryptoSuiteReport(runCryptoJoinAndRetrySuite())}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Re-run Suite</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="uai-export-signed-audit-btn"
+                  onClick={handleExportSignedAuditJsonl}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export Signed Audit (.jsonl)</span>
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+
+            {lastSignedExport && signedAuditVerification && (
               <div
-                role="group"
-                aria-label="Filter test category"
-                className="inline-flex items-center gap-1 p-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+                data-testid="uai-signed-audit-receipt"
+                className="rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 space-y-2 text-xs"
               >
-                {(
-                  [
-                    { id: 'ALL', label: `All (${cryptoSuiteReport.total})` },
-                    { id: 'CRYPTO_JOIN', label: 'Crypto Join (4)' },
-                    { id: 'RETRY_AGGREGATION', label: 'Retry Aggregation (4)' },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    data-testid={`uai-suite-filter-${cat.id}`}
-                    onClick={() => setCryptoCategoryFilter(cat.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
-                      cryptoCategoryFilter === cat.id
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-mono font-semibold text-emerald-900 dark:text-emerald-200">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      Signed JSONL Exported · {lastSignedExport.filename} ({lastSignedExport.lineCount}{' '}
+                      lines · {lastSignedExport.passedAssertions}/{lastSignedExport.totalAssertions}{' '}
+                      assertions)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="uai-toggle-signed-preview-btn"
+                      onClick={() => setShowSignedPreview((v) => !v)}
+                      className="px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap"
+                    >
+                      {showSignedPreview ? 'Hide Signed JSONL' : 'Inspect Signed JSONL'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('signed-audit-jsonl', lastSignedExport.jsonl)}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap"
+                    >
+                      {copiedKey === 'signed-audit-jsonl' ? (
+                        <>
+                          <Check className="w-3 h-3" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy JSONL</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div className="font-mono text-[11px] text-emerald-900/90 dark:text-emerald-300 flex flex-wrap gap-x-4 gap-y-1 break-all">
+                  <span>
+                    Verify:{' '}
+                    <strong>
+                      {signedAuditVerification.valid ? 'HMAC-SHA256 CHAIN VALID' : 'INVALID'}
+                    </strong>
+                  </span>
+                  <span>chain_tip={lastSignedExport.chainTipSha256.slice(0, 20)}…</span>
+                  <span>hmac_sha256={lastSignedExport.signatureHmacSha256.slice(0, 24)}…</span>
+                </div>
+                {showSignedPreview && (
+                  <pre
+                    data-testid="uai-signed-jsonl-preview"
+                    className="p-3 rounded bg-slate-950 text-slate-100 font-mono text-[11px] leading-relaxed max-h-56 overflow-auto border border-slate-800"
                   >
-                    {cat.label}
-                  </button>
-                ))}
+                    <code>{lastSignedExport.jsonl}</code>
+                  </pre>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 border-y border-slate-200 dark:border-slate-800 py-2.5">
+              <span>
+                Combined Suite Verdict:{' '}
+                <strong
+                  className={
+                    cryptoSuiteReport.failed === 0 &&
+                    retryWilsonReport.failed === 0 &&
+                    outcomesReconciliation.allPassed
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }
+                >
+                  {cryptoSuiteReport.passed +
+                    retryWilsonReport.passed +
+                    outcomesReconciliation.passedTests}{' '}
+                  /{' '}
+                  {cryptoSuiteReport.total +
+                    retryWilsonReport.total +
+                    outcomesReconciliation.totalTests}{' '}
+                  PASSED
+                </strong>{' '}
+                · Crypto/Retry {cryptoSuiteReport.passed}/{cryptoSuiteReport.total} · Wilson z=
+                {UAI_WILSON_Z} {retryWilsonReport.passed}/{retryWilsonReport.total} · outcomes.jsonl{' '}
+                {outcomesReconciliation.passedTests}/{outcomesReconciliation.totalTests}
+              </span>
+              <span>Executed at {cryptoSuiteReport.executedAt.slice(11, 19)}Z</span>
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              <div className="xl:col-span-8 overflow-x-auto">
+                <table
+                  data-testid="uai-crypto-retry-table"
+                  className="w-full table-fixed text-xs border-collapse"
+                >
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                      <th className="w-14 py-1.5 pr-2 font-medium">ID</th>
+                      <th className="w-16 py-1.5 px-2 font-medium">Type</th>
+                      <th className="py-1.5 px-2 font-medium">Assertion</th>
+                      <th className="w-14 py-1.5 px-2 font-medium">Result</th>
+                      <th className="w-20 py-1.5 pl-2 font-medium text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {cryptoSuiteReport.cases
+                      .filter(
+                        (c) => cryptoCategoryFilter === 'ALL' || c.category === cryptoCategoryFilter
+                      )
+                      .map((tc) => {
+                        const isSelected = selectedTestId === tc.id;
+                        return (
+                          <tr
+                            key={tc.id}
+                            onClick={() => setSelectedTestId(tc.id)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-blue-50/80 dark:bg-blue-950/35'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <td className="py-2 pr-2 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                              {tc.id}
+                            </td>
+                            <td className="py-2 px-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {tc.category === 'CRYPTO_JOIN' ? 'JOIN' : 'RETRY'}
+                            </td>
+                            <td className="py-2 px-2 min-w-0">
+                              <div className="font-medium text-slate-900 dark:text-slate-100 leading-snug truncate">
+                                {tc.name}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {tc.actual}
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 font-mono font-semibold whitespace-nowrap">
+                              <span
+                                className={
+                                  tc.passed
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-rose-700 dark:text-rose-400'
+                                }
+                              >
+                                {tc.passed ? 'PASS' : 'FAIL'}
+                              </span>
+                            </td>
+                            <td className="py-2 pl-2 font-mono tabular-nums text-right text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {tc.durationMs.toFixed(2)} ms
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
               </div>
 
-              <button
-                type="button"
-                data-testid="uai-run-crypto-suite-btn"
-                onClick={() => setCryptoSuiteReport(runCryptoJoinAndRetrySuite())}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-700 hover:bg-blue-800 text-white transition-colors whitespace-nowrap"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>Run All 8 Tests</span>
-              </button>
+              {(() => {
+                const activeCase =
+                  cryptoSuiteReport.cases.find((c) => c.id === selectedTestId) ??
+                  cryptoSuiteReport.cases[0];
+                if (!activeCase) return null;
+                return (
+                  <div
+                    data-testid="uai-crypto-proof-panel"
+                    className="xl:col-span-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 font-mono">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        Selected Proof · {activeCase.id}
+                      </span>
+                      <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {activeCase.passed ? 'VERIFIED PASS' : 'FAILED'}
+                      </span>
+                    </div>
+                    <div className="font-medium text-slate-900 dark:text-slate-100 leading-snug">
+                      {activeCase.name}
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Expected Contract
+                      </div>
+                      <div className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                        {activeCase.expected}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Observed Output
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800 p-2 break-words">
+                        {activeCase.actual}
+                      </div>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Cryptographic / Statistical Proof
+                      </div>
+                      <div className="font-mono text-[11px] text-blue-800 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30 rounded border border-blue-200/80 dark:border-blue-900/60 p-2 break-all">
+                        {activeCase.proof}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
-          </div>
+          </section>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 border-y border-slate-200 dark:border-slate-800 py-2.5">
-            <span>
-              Suite Verdict:{' '}
-              <strong
-                className={
-                  cryptoSuiteReport.failed === 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-rose-700 dark:text-rose-400'
-                }
-              >
-                {cryptoSuiteReport.passed} / {cryptoSuiteReport.total} PASSED
-              </strong>{' '}
-              · {cryptoSuiteReport.failed} failed
-            </span>
-            <span>Executed at {cryptoSuiteReport.executedAt.slice(11, 19)}Z</span>
-          </div>
+          {/* Section 2: Retry-Aware Wilson Interval (z=1.96) Test Suite (per_attempt & per_task) */}
+          <section
+            data-testid="uai-retry-wilson-suite"
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
+                  Retry-Aware Wilson Interval (z = {UAI_WILSON_Z}) Test Suite — per_attempt &amp;
+                  per_task Populations
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Verifies fixed-literal z={UAI_WILSON_Z} score intervals, correlated retry
+                  isolation, clock-skew attempt_id precedence, null domain guards, and n &ge; 30
+                  policy thresholds across both populations.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  aria-label="Filter Wilson population"
+                  className="inline-flex items-center gap-1 p-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950"
+                >
+                  {(
+                    [
+                      { id: 'ALL', label: `All (${retryWilsonReport.total})` },
+                      { id: 'per_task', label: 'per_task' },
+                      { id: 'both', label: 'per_attempt + per_task' },
+                    ] as const
+                  ).map((pop) => (
+                    <button
+                      key={pop.id}
+                      type="button"
+                      data-testid={`uai-wilson-filter-${pop.id}`}
+                      onClick={() => setWilsonPopulationFilter(pop.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        wilsonPopulationFilter === pop.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {pop.label}
+                    </button>
+                  ))}
+                </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-            <div className="xl:col-span-8 overflow-x-auto">
+                <label className="inline-flex items-center gap-1.5 text-xs font-mono text-slate-600 dark:text-slate-400">
+                  <span>Gate Threshold</span>
+                  <select
+                    aria-label="Wilson policy gate threshold"
+                    data-testid="uai-wilson-threshold-select"
+                    value={String(wilsonThreshold)}
+                    onChange={(e) => setWilsonThreshold(Number(e.target.value))}
+                    className="px-2 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="0.8">0.80</option>
+                    <option value="0.85">0.85</option>
+                    <option value="0.9">0.90</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
               <table
-                data-testid="uai-crypto-retry-table"
-                className="w-full table-fixed text-xs border-collapse"
+                data-testid="uai-wilson-suite-table"
+                className="w-full text-xs border-collapse"
               >
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
-                    <th className="w-14 py-1.5 pr-2 font-medium">ID</th>
-                    <th className="w-16 py-1.5 px-2 font-medium">Type</th>
-                    <th className="py-1.5 px-2 font-medium">Assertion</th>
-                    <th className="w-14 py-1.5 px-2 font-medium">Result</th>
-                    <th className="w-20 py-1.5 pl-2 font-medium text-right">Time</th>
+                    <th className="py-2 pr-3 font-medium">ID</th>
+                    <th className="py-2 px-2 font-medium">Population</th>
+                    <th className="py-2 px-2 font-medium">Verification Test</th>
+                    <th className="py-2 px-2 font-medium">Observed Output</th>
+                    <th className="py-2 pl-2 font-medium text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                  {cryptoSuiteReport.cases
+                  {retryWilsonReport.cases
                     .filter(
-                      (c) => cryptoCategoryFilter === 'ALL' || c.category === cryptoCategoryFilter
+                      (c) =>
+                        wilsonPopulationFilter === 'ALL' ||
+                        c.population === wilsonPopulationFilter
                     )
-                    .map((tc) => {
-                      const isSelected = selectedTestId === tc.id;
-                      return (
-                        <tr
-                          key={tc.id}
-                          onClick={() => setSelectedTestId(tc.id)}
-                          className={`cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-blue-50/80 dark:bg-blue-950/35'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                          }`}
-                        >
-                          <td className="py-2 pr-2 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                            {tc.id}
-                          </td>
-                          <td className="py-2 px-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {tc.category === 'CRYPTO_JOIN' ? 'JOIN' : 'RETRY'}
-                          </td>
-                          <td className="py-2 px-2 min-w-0">
-                            <div className="font-medium text-slate-900 dark:text-slate-100 leading-snug truncate">
-                              {tc.name}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                              {tc.actual}
-                            </div>
-                          </td>
-                          <td className="py-2 px-2 font-mono font-semibold whitespace-nowrap">
-                            <span
-                              className={
-                                tc.passed
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-rose-700 dark:text-rose-400'
-                              }
-                            >
-                              {tc.passed ? 'PASS' : 'FAIL'}
-                            </span>
-                          </td>
-                          <td className="py-2 pl-2 font-mono tabular-nums text-right text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {tc.durationMs.toFixed(2)} ms
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    .map((tc) => (
+                      <tr key={tc.id}>
+                        <td className="py-2 pr-3 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {tc.id}
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px] text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                          {tc.population === 'both' ? 'per_attempt + per_task' : tc.population}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {tc.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {tc.formulaProof}
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
+                          {tc.actual}
+                        </td>
+                        <td className="py-2 pl-2 font-mono font-semibold text-right whitespace-nowrap">
+                          <span
+                            className={
+                              tc.passed
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }
+                          >
+                            {tc.passed ? 'PASS' : 'FAIL'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
                 </tbody>
               </table>
             </div>
 
-            {(() => {
-              const activeCase =
-                cryptoSuiteReport.cases.find((c) => c.id === selectedTestId) ??
-                cryptoSuiteReport.cases[0];
-              if (!activeCase) return null;
-              return (
-                <div
-                  data-testid="uai-crypto-proof-panel"
-                  className="xl:col-span-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 space-y-3 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800 font-mono">
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      Selected Proof · {activeCase.id}
-                    </span>
-                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                      {activeCase.passed ? 'VERIFIED PASS' : 'FAILED'}
-                    </span>
-                  </div>
-                  <div className="font-medium text-slate-900 dark:text-slate-100 leading-snug">
-                    {activeCase.name}
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Expected Contract
-                    </div>
-                    <div className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {activeCase.expected}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Observed Output
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-900 rounded border border-slate-200 dark:border-slate-800 p-2 break-words">
-                      {activeCase.actual}
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Cryptographic / Statistical Proof
-                    </div>
-                    <div className="font-mono text-[11px] text-blue-800 dark:text-blue-300 bg-blue-50/70 dark:bg-blue-950/30 rounded border border-blue-200/80 dark:border-blue-900/60 p-2 break-all">
-                      {activeCase.proof}
-                    </div>
+            {/* Live Dual-Population Comparison + Interactive Scenario Sandbox */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-2 border-t border-slate-200 dark:border-slate-800 items-start">
+              <div className="lg:col-span-7 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Live SQLite Ledger Dual-Population Comparison (z = {UAI_WILSON_Z})
+                </div>
+                <div className="overflow-x-auto">
+                  <table
+                    data-testid="uai-wilson-live-populations"
+                    className="w-full text-xs border-collapse font-mono tabular-nums"
+                  >
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400 font-sans">
+                        <th className="py-1.5 pr-2 font-medium">Scope</th>
+                        <th className="py-1.5 px-2 font-medium">per_attempt [lo, hi]</th>
+                        <th className="py-1.5 px-2 font-medium">per_task [lo, hi]</th>
+                        <th className="py-1.5 pl-2 font-medium text-right">Policy Gate</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {retryWilsonReport.livePopulations.map((row) => (
+                        <tr key={row.scopeLabel}>
+                          <td className="py-2 pr-2 font-sans font-medium text-slate-900 dark:text-slate-100">
+                            {row.scopeLabel}
+                          </td>
+                          <td className="py-2 px-2 text-slate-700 dark:text-slate-300">
+                            {row.per_attempt.successes}/{row.per_attempt.n}{' '}
+                            {row.per_attempt.lo === null
+                              ? '[null, null]'
+                              : `[${row.per_attempt.lo.toFixed(3)}, ${row.per_attempt.hi?.toFixed(3)}]`}{' '}
+                            <span className="text-slate-400">
+                              (null:{row.per_attempt.unverified})
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 font-semibold text-slate-900 dark:text-slate-50">
+                            {row.per_task.successes}/{row.per_task.n}{' '}
+                            {row.per_task.lo === null
+                              ? '[null, null]'
+                              : `[${row.per_task.lo.toFixed(3)}, ${row.per_task.hi?.toFixed(3)}]`}{' '}
+                            <span className="font-normal text-slate-400">
+                              (null:{row.per_task.unverified})
+                            </span>
+                          </td>
+                          <td className="py-2 pl-2 text-right whitespace-nowrap">
+                            <span
+                              className={
+                                row.policyGate.eligible
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }
+                            >
+                              {row.policyGate.eligible ? 'ELIGIBLE' : `BLOCKED (n=${row.per_task.n})`}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Dual-Population Retry Scenario Sandbox */}
+              <div
+                data-testid="uai-wilson-sandbox"
+                className="lg:col-span-5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Dual-Population Retry Sandbox
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      data-testid="uai-sandbox-preset-flaky"
+                      onClick={() =>
+                        setWilsonSandbox({
+                          tasksPassingFirstTry: 1,
+                          tasksPassingOnRetry: 2,
+                          failedRetriesPerRecoveredTask: 2,
+                          tasksFailingAllAttempts: 0,
+                          attemptsPerFailedTask: 2,
+                          unverifiedTasks: 1,
+                          threshold: wilsonThreshold,
+                        })
+                      }
+                      className="px-2 py-0.5 text-[11px] rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Flaky Retries
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="uai-sandbox-preset-shadow30"
+                      onClick={() => {
+                        setWilsonThreshold(0.8);
+                        setWilsonSandbox({
+                          tasksPassingFirstTry: 24,
+                          tasksPassingOnRetry: 5,
+                          failedRetriesPerRecoveredTask: 2,
+                          tasksFailingAllAttempts: 1,
+                          attemptsPerFailedTask: 2,
+                          unverifiedTasks: 0,
+                          threshold: 0.8,
+                        });
+                      }}
+                      className="px-2 py-0.5 text-[11px] rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800"
+                    >
+                      30-Task Gate Pass
+                    </button>
                   </div>
                 </div>
-              );
-            })()}
-          </div>
-        </section>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-slate-500">1st-Try Pass</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={wilsonSandbox.tasksPassingFirstTry}
+                      onChange={(e) =>
+                        setWilsonSandbox((s) => ({
+                          ...s,
+                          tasksPassingFirstTry: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-slate-500">Retry Pass</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={wilsonSandbox.tasksPassingOnRetry}
+                      onChange={(e) =>
+                        setWilsonSandbox((s) => ({
+                          ...s,
+                          tasksPassingOnRetry: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-slate-500">Fails/Retry</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={wilsonSandbox.failedRetriesPerRecoveredTask}
+                      onChange={(e) =>
+                        setWilsonSandbox((s) => ({
+                          ...s,
+                          failedRetriesPerRecoveredTask: Math.max(1, Number(e.target.value) || 1),
+                        }))
+                      }
+                      className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-slate-500">All-Fail Tasks</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={200}
+                      value={wilsonSandbox.tasksFailingAllAttempts}
+                      onChange={(e) =>
+                        setWilsonSandbox((s) => ({
+                          ...s,
+                          tasksFailingAllAttempts: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] text-slate-500">Unverified null</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={wilsonSandbox.unverifiedTasks}
+                      onChange={(e) =>
+                        setWilsonSandbox((s) => ({
+                          ...s,
+                          unverifiedTasks: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="w-full px-2 py-1 font-mono tabular-nums rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <div className="flex flex-col justify-end font-mono text-[11px] text-slate-500">
+                    <span>Δ Rate</span>
+                    <span className="font-semibold text-blue-700 dark:text-blue-400">
+                      {wilsonSandboxResult.divergencePctPts === null
+                        ? 'null'
+                        : `+${wilsonSandboxResult.divergencePctPts.toFixed(1)} pp`}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  data-testid="uai-wilson-sandbox-readout"
+                  className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 font-mono tabular-nums text-[11px] space-y-1"
+                >
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">per_attempt:</span>
+                    <span className="text-slate-800 dark:text-slate-200">
+                      {wilsonSandboxResult.per_attempt.successes}/
+                      {wilsonSandboxResult.per_attempt.n}{' '}
+                      {wilsonSandboxResult.per_attempt.lo === null
+                        ? '[null, null]'
+                        : `[${wilsonSandboxResult.per_attempt.lo.toFixed(3)}, ${wilsonSandboxResult.per_attempt.hi?.toFixed(3)}]`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-blue-700 dark:text-blue-400 font-semibold">
+                      per_task:
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-50">
+                      {wilsonSandboxResult.per_task.successes}/{wilsonSandboxResult.per_task.n}{' '}
+                      {wilsonSandboxResult.per_task.lo === null
+                        ? '[null, null]'
+                        : `[${wilsonSandboxResult.per_task.lo.toFixed(3)}, ${wilsonSandboxResult.per_task.hi?.toFixed(3)}]`}
+                    </span>
+                  </div>
+                  <div
+                    className={`pt-1 border-t border-slate-200 dark:border-slate-800 font-sans ${
+                      wilsonSandboxResult.policyGate.eligible
+                        ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }`}
+                  >
+                    {wilsonSandboxResult.policyGate.reason}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 3: outcomes.jsonl Cryptographic Reconciliation Test Suite (OJ-01..OJ-05) */}
+          <section
+            data-testid="uai-outcomes-jsonl-suite"
+            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50">
+                  outcomes.jsonl Cryptographic Reconciliation Suite (OJ-01–OJ-05)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Verifies exact trace_id, task_id, and SHA-256[:32] canonical outcome_id digests
+                  against outcomes.jsonl records; inject adversarial faults to confirm detection.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5 shrink-0">
+                {(
+                  [
+                    { id: 'clean', label: 'Clean Ledger' },
+                    { id: 'trace_id_mismatch', label: 'trace_id Mismatch' },
+                    { id: 'task_id_mismatch', label: 'task_id Mismatch' },
+                    { id: 'forged_outcome_id', label: 'Forged outcome_id' },
+                    { id: 'delimiter_collision', label: 'Delimiter Collision' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`uai-jsonl-fault-${preset.id}`}
+                    onClick={() => setJsonlFaultPreset(preset.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                      jsonlFaultPreset === preset.id
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+              <div className="xl:col-span-6 overflow-x-auto">
+                <table className="w-full text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400">
+                      <th className="py-1.5 pr-2 font-medium">ID</th>
+                      <th className="py-1.5 px-2 font-medium">Reconciliation Assertion</th>
+                      <th className="py-1.5 pl-2 font-medium text-right">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {outcomesReconciliation.tests.map((tc) => (
+                      <tr key={tc.id}>
+                        <td className="py-2 pr-2 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {tc.id}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {tc.name}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {tc.actual}
+                          </div>
+                        </td>
+                        <td className="py-2 pl-2 font-mono font-semibold text-right whitespace-nowrap">
+                          <span
+                            className={
+                              tc.passed
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }
+                          >
+                            {tc.passed ? 'PASS' : 'FAIL'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="xl:col-span-6 overflow-x-auto">
+                <table
+                  data-testid="uai-outcomes-reconciliation-rows"
+                  className="w-full text-xs border-collapse font-mono tabular-nums"
+                >
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500 dark:text-slate-400 font-sans">
+                      <th className="py-1.5 pr-2 font-medium">Line</th>
+                      <th className="py-1.5 px-2 font-medium">task_id / att</th>
+                      <th className="py-1.5 px-2 font-medium">Status</th>
+                      <th className="py-1.5 pl-2 font-medium">Reconciliation Detail</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {outcomesReconciliation.rows.map((r) => (
+                      <tr key={`${r.lineNumber}-${r.outcome_id}`}>
+                        <td className="py-1.5 pr-2 text-slate-500">L{r.lineNumber}</td>
+                        <td className="py-1.5 px-2 text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {r.task_id}#{r.attempt_id ?? '?'}
+                        </td>
+                        <td className="py-1.5 px-2 font-semibold whitespace-nowrap">
+                          <span
+                            className={
+                              r.status === 'RECONCILED'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }
+                          >
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="py-1.5 pl-2 font-sans text-[11px] text-slate-600 dark:text-slate-400">
+                          {r.detail}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
 
       {/* TAB 2: Metadata-Only tool.completed Allowlist & Correlated Trace Reconstructor */}
@@ -2175,6 +3017,9 @@ export const UaiContractsLab: React.FC = () => {
           </section>
         </div>
       )}
+
+      {/* TAB 6: EVR Omega 6-Plane / 24-Engine Architecture & UCGI Graph Intelligence */}
+      {activeTab === 'evr_ucgi' && <EvrUcgiArchitecturePanel />}
     </div>
   );
 };

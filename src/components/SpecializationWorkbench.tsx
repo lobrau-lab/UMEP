@@ -4,11 +4,13 @@ import {
   Archive,
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Copy,
   Download,
   FileCode2,
   FlaskConical,
+  HardDrive,
   Layers,
   Loader2,
   Scissors,
@@ -36,14 +38,26 @@ import {
   SPECIALIZATION_PROFILES,
   auditSpecializationSample,
   buildZipBytes,
+  computeMonolingualBranchAllocation,
   computeVocabPruneProjection,
   estimateTrainingMemoryAudit,
+  evaluateShortTermMemoryArchitecture,
   generateExportBundleFiles,
   generatePruneVocabPy,
+  normalizeTrainingBundleConfig,
+  solveForRamBudget,
+  validatePrunerConfigStrict,
+  validateTokenizerCandidates,
   type HardwarePresetId,
+  type LowRamOptimizerMode,
+  type MonolingualVocabCap,
+  type OffloadStrategy,
+  type RnnGatingVariant,
+  type ShortTermMemoryArchitecture,
   type SpecializationMode,
   type SupportedCodeLanguage,
   type SyntheticDatasetSample,
+  type TokenizerAlgorithm,
   type TrainingBundleConfig,
   type TrainingMethod,
   type VocabPrunerConfig,
@@ -116,10 +130,52 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
     [prunerCfg, mode, projection]
   );
 
-  const trainingAudit = useMemo(
-    () => estimateTrainingMemoryAudit({ ...trainingCfg, hybridCodeRatioPct: hybridCodeRatio }, projection),
-    [trainingCfg, hybridCodeRatio, projection]
+  const [ramSolveLog, setRamSolveLog] = useState<string[] | null>(null);
+  const [tokenProbeInput, setTokenProbeInput] = useState<string>(
+    'def compute_cache(seq_len) => return [MODE:CODE] English こんにちは Привет café bonjour 🚀'
   );
+
+  const strictPrunerValidation = useMemo(
+    () => validatePrunerConfigStrict({ ...prunerCfg, mode }),
+    [prunerCfg, mode]
+  );
+
+  const tokenValidationReport = useMemo(
+    () => validateTokenizerCandidates(tokenProbeInput, selectedLanguages, mode),
+    [tokenProbeInput, selectedLanguages, mode]
+  );
+
+  const normTrain = useMemo(() => normalizeTrainingBundleConfig(trainingCfg), [trainingCfg]);
+
+  const branchAllocation = useMemo(
+    () => computeMonolingualBranchAllocation(projection, selectedLanguages, mode),
+    [projection, selectedLanguages, mode]
+  );
+
+  const shortTermMemoryAudit = useMemo(
+    () =>
+      evaluateShortTermMemoryArchitecture(
+        normTrain.shortTermMemory,
+        projection,
+        normTrain.seqLength
+      ),
+    [normTrain.shortTermMemory, projection, normTrain.seqLength]
+  );
+
+  const trainingAudit = useMemo(
+    () => estimateTrainingMemoryAudit({ ...normTrain, hybridCodeRatioPct: hybridCodeRatio }, projection),
+    [normTrain, hybridCodeRatio, projection]
+  );
+
+  const handleAutoFitRamCap = () => {
+    const res = solveForRamBudget(
+      { ...normTrain, hybridCodeRatioPct: hybridCodeRatio },
+      projection,
+      normTrain.hardRamCapGb
+    );
+    onTrainingCfgChange(res.solvedConfig);
+    setRamSolveLog(res.appliedStrategies);
+  };
 
   const bundleFiles = useMemo(
     () =>
@@ -713,6 +769,320 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
               </div>
             </section>
           </div>
+
+          {/* Monolingual 25% Predictive / 75% Generative Branch + Short-Term Working Memory Architecture */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <section
+              data-testid="monolingual-branch-panel"
+              className="xl:col-span-5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+            >
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-wider text-blue-700 dark:text-blue-400">
+                  Monolingual Optimization · Zero Multilingual Overhead
+                </div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-50 mt-0.5">
+                  25% Predictive / 75% Generative Branch Reallocation
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Eliminating cross-lingual embeddings frees{' '}
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                    +{branchAllocation.reclaimedParamsM}M params
+                  </span>{' '}
+                  and shortens English/code sequences by ~{branchAllocation.sequenceCompressionGainPct}%.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="h-3 w-full rounded overflow-hidden bg-slate-200 dark:bg-slate-800 flex">
+                  <div
+                    className="bg-violet-600 dark:bg-violet-500 h-full"
+                    style={{ width: '25%' }}
+                    title="Predictive Branch (25%)"
+                  />
+                  <div
+                    className="bg-blue-600 dark:bg-blue-500 h-full"
+                    style={{ width: '75%' }}
+                    title="Generative Decoder Branch (75%)"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                  <span>
+                    Predictive 25% ({branchAllocation.predictiveBranchParamsB}B · +
+                    {branchAllocation.predictiveParamsReallocatedM}M)
+                  </span>
+                  <span>
+                    Generative 75% ({branchAllocation.generativeBranchParamsB}B · +
+                    {branchAllocation.generativeParamsReallocatedM}M)
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5">
+                  <div className="font-mono text-[11px] font-semibold text-violet-700 dark:text-violet-400">
+                    PREDICTIVE BRANCH (25%)
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                    Grammar, Style &amp; Factual Gating
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                    {branchAllocation.grammarAndStyleGates.slice(0, 3).map((g) => (
+                      <li key={g} className="flex items-start gap-1.5">
+                        <CheckCircle2 className="w-3 h-3 text-violet-500 shrink-0 mt-0.5" />
+                        <span>{g}</span>
+                      </li>
+                    ))}
+                    <li className="flex items-start gap-1.5">
+                      <CheckCircle2 className="w-3 h-3 text-violet-500 shrink-0 mt-0.5" />
+                      <span>{branchAllocation.factualClassificationSchemas[0]}</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-1.5">
+                  <div className="font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-400">
+                    GENERATIVE BRANCH (75%)
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-800 dark:text-slate-200">
+                    English Syntax &amp; Domain Code Decoder
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
+                    {branchAllocation.generativeFocusDomains.map((d) => (
+                      <li key={d} className="flex items-start gap-1.5">
+                        <CheckCircle2 className="w-3 h-3 text-blue-500 shrink-0 mt-0.5" />
+                        <span>{d}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </section>
+
+            <section
+              data-testid="short-term-memory-panel"
+              className="xl:col-span-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Working Memory Design · Exported to train_config.yaml
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-50 mt-0.5">
+                    Short-Term Working Memory Architecture (3 Core Approaches)
+                  </h3>
+                </div>
+                <span
+                  data-testid="stm-active-ram-readout"
+                  className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums"
+                >
+                  Active State: {shortTermMemoryAudit.activeWorkingMemoryGb.toFixed(3)} GB
+                </span>
+              </div>
+
+              {/* 3 Core Architecture Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                {(
+                  [
+                    { id: 'rnn_gated', label: '1. RNN / LSTM / GRU' },
+                    { id: 'transformer_kv', label: '2. Transformer KV Cache' },
+                    { id: 'stacked_frames', label: '3. Stacked Input Frames' },
+                  ] as Array<{ id: ShortTermMemoryArchitecture; label: string }>
+                ).map((opt) => {
+                  const selected = shortTermMemoryAudit.selected.architecture === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`stm-arch-${opt.id}`}
+                      aria-pressed={selected}
+                      onClick={() =>
+                        onTrainingCfgChange({
+                          ...normTrain,
+                          shortTermMemory: {
+                            ...shortTermMemoryAudit.selected,
+                            architecture: opt.id,
+                          },
+                        })
+                      }
+                      className={`px-3 py-2 rounded-md border font-mono text-[11px] font-semibold text-left transition-colors ${
+                        selected
+                          ? 'border-blue-600 bg-blue-700 text-white dark:bg-blue-600'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active Architecture Tuning Row */}
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                {shortTermMemoryAudit.selected.architecture === 'rnn_gated' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      Recurrent Gating Cell:
+                    </span>
+                    {(
+                      [
+                        { id: 'standard_rnn', label: 'Standard RNN' },
+                        { id: 'lstm', label: 'LSTM (3 Gates)' },
+                        { id: 'gru', label: 'GRU (2 Gates)' },
+                      ] as Array<{ id: RnnGatingVariant; label: string }>
+                    ).map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        data-testid={`stm-rnn-${v.id}`}
+                        onClick={() =>
+                          onTrainingCfgChange({
+                            ...normTrain,
+                            shortTermMemory: {
+                              ...shortTermMemoryAudit.selected,
+                              rnnVariant: v.id,
+                            },
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded border font-mono text-[11px] ${
+                          shortTermMemoryAudit.selected.rnnVariant === v.id
+                            ? 'border-blue-600 bg-blue-100 dark:bg-blue-950/60 text-blue-900 dark:text-blue-200 font-semibold'
+                            : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {shortTermMemoryAudit.selected.architecture === 'transformer_kv' && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="stm-sliding-window-toggle"
+                        checked={shortTermMemoryAudit.selected.slidingWindowEnabled}
+                        onChange={(e) =>
+                          onTrainingCfgChange({
+                            ...normTrain,
+                            shortTermMemory: {
+                              ...shortTermMemoryAudit.selected,
+                              slidingWindowEnabled: e.target.checked,
+                            },
+                          })
+                        }
+                        className="rounded border-slate-400 text-blue-600"
+                      />
+                      <span>Sliding Window Attention</span>
+                    </label>
+                    <select
+                      aria-label="Sliding window token size"
+                      disabled={!shortTermMemoryAudit.selected.slidingWindowEnabled}
+                      value={shortTermMemoryAudit.selected.slidingWindowTokens}
+                      onChange={(e) =>
+                        onTrainingCfgChange({
+                          ...normTrain,
+                          shortTermMemory: {
+                            ...shortTermMemoryAudit.selected,
+                            slidingWindowTokens: Number(e.target.value),
+                          },
+                        })
+                      }
+                      className="px-2 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                    >
+                      {[1024, 2048, 4096, 8192].map((w) => (
+                        <option key={w} value={w}>
+                          Window: {w.toLocaleString()} tok
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {shortTermMemoryAudit.selected.architecture === 'stacked_frames' && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                      <span>Stack Depth (N frames):</span>
+                      <select
+                        aria-label="Stacked input frame depth"
+                        value={shortTermMemoryAudit.selected.frameStackDepth}
+                        onChange={(e) =>
+                          onTrainingCfgChange({
+                            ...normTrain,
+                            shortTermMemory: {
+                              ...shortTermMemoryAudit.selected,
+                              frameStackDepth: Number(e.target.value),
+                            },
+                          })
+                        }
+                        className="px-2 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                      >
+                        {[2, 4, 8, 16].map((n) => (
+                          <option key={n} value={n}>
+                            {n} frames
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                  {shortTermMemoryAudit.summary}
+                </span>
+              </div>
+
+              {/* 3-Approach Side-by-Side Comparison Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <th className="py-1.5 pr-3">Architecture</th>
+                      <th className="py-1.5 pr-3">Memory</th>
+                      <th className="py-1.5 pr-3">Horizon</th>
+                      <th className="py-1.5">Strength / Trade-off</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {shortTermMemoryAudit.rows.map((row) => {
+                      const isSel = row.id === shortTermMemoryAudit.selected.architecture;
+                      return (
+                        <tr
+                          key={row.id}
+                          className={
+                            isSel
+                              ? 'bg-blue-50/50 dark:bg-blue-950/25'
+                              : ''
+                          }
+                        >
+                          <td className="py-2 pr-3 align-top">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {row.title.replace(/^\d+\.\s*/, '')}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {row.memoryComplexity}
+                            </div>
+                          </td>
+                          <td className="py-2 pr-3 align-top font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                            {row.workingMemoryGb.toFixed(3)} GB
+                          </td>
+                          <td className="py-2 pr-3 align-top font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {row.retentionHorizon}
+                          </td>
+                          <td className="py-2 align-top text-[11px] text-slate-600 dark:text-slate-400">
+                            <div>{row.keyStrength}</div>
+                            <div className="text-slate-500 dark:text-slate-500">
+                              Trade-off: {row.primaryTradeoff}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
@@ -796,9 +1166,103 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                 </div>
               </div>
 
+              {/* Strict English + Programming Languages Only Enforcement Banner */}
+              <div
+                data-testid="strict-pruner-validation-panel"
+                className={`rounded-md border p-3 space-y-2.5 text-xs ${
+                  strictPrunerValidation.valid
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30'
+                    : 'border-rose-300 dark:border-rose-800 bg-rose-50/60 dark:bg-rose-950/30'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Strict English + Programming Languages Only</span>
+                  </div>
+                  <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    {strictPrunerValidation.valid ? 'ENFORCED · 0 MULTILINGUAL' : 'POLICY VIOLATION'}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Dedicated monolingual vocabulary strictly bounded to 32k–50k English &amp; code tokens.
+                  All foreign scripts, accented foreign words, translation directives, and non-code symbols are hard-rejected.
+                </p>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor="monolingual-vocab-cap"
+                      className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Monolingual Vocab Cap
+                    </label>
+                    <select
+                      id="monolingual-vocab-cap"
+                      data-testid="monolingual-vocab-cap-select"
+                      value={prunerCfg.monolingualVocabCap ?? 49152}
+                      onChange={(e) =>
+                        onPrunerCfgChange({
+                          ...prunerCfg,
+                          strictEnglishCodeOnly: true,
+                          stripCjk: true,
+                          stripCyrillic: true,
+                          stripArabicHebrew: true,
+                          stripIndicDevanagari: true,
+                          stripOtherMultilingual: true,
+                          monolingualVocabCap: Number(e.target.value) as MonolingualVocabCap,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={32768}>32,768 (Compact)</option>
+                      <option value={40960}>40,960 (Balanced)</option>
+                      <option value={49152}>49,152 (Rich)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="tokenizer-algo-select"
+                      className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Monolingual Tokenizer
+                    </label>
+                    <select
+                      id="tokenizer-algo-select"
+                      data-testid="tokenizer-algo-select"
+                      value={prunerCfg.tokenizerAlgorithm ?? 'bpe'}
+                      onChange={(e) =>
+                        onPrunerCfgChange({
+                          ...prunerCfg,
+                          tokenizerAlgorithm: e.target.value as TokenizerAlgorithm,
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="bpe">Refined BPE</option>
+                      <option value="wordpiece">WordPiece</option>
+                    </select>
+                  </div>
+                </div>
+
+                {strictPrunerValidation.errors.length > 0 && (
+                  <ul className="space-y-1 text-[11px] font-mono text-rose-700 dark:text-rose-300">
+                    {strictPrunerValidation.errors.map((err, i) => (
+                      <li key={i} className="flex items-start gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{err}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
               <div className="space-y-2">
-                <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Scripts Targeted for Pruning
+                <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <span>Multilingual Scripts (Hard-Locked Stripped)</span>
+                  <span className="text-rose-600 dark:text-rose-400">0 RETAINED</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   {(
@@ -830,27 +1294,20 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                       },
                     ] as const
                   ).map((item) => (
-                    <label
+                    <div
                       key={item.key}
-                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 cursor-pointer"
+                      className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-rose-200/70 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20"
                     >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={prunerCfg[item.key]}
-                          onChange={(e) =>
-                            onPrunerCfgChange({ ...prunerCfg, [item.key]: e.target.checked })
-                          }
-                          className="rounded border-slate-400 text-blue-600"
-                        />
-                        <span className="truncate text-slate-700 dark:text-slate-200">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <XCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+                        <span className="truncate text-slate-800 dark:text-slate-200">
                           {item.label}
                         </span>
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
-                        {item.count.toLocaleString()}
+                      <span className="font-mono text-[11px] text-rose-700 dark:text-rose-300 shrink-0 tabular-nums">
+                        -{item.count.toLocaleString()}
                       </span>
-                    </label>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -954,6 +1411,100 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {projection.reallocation.rationale}
                 </p>
+              </section>
+
+              {/* Live Strict English + Programming Languages Token Validator */}
+              <section
+                data-testid="live-token-validator"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      Live Tokenizer Strict Gate (English + Code Only)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Tests candidate tokens and immediately rejects any multilingual script, foreign diacritic, translation command, or non-code symbol.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="probe-contaminated-btn"
+                      onClick={() =>
+                        setTokenProbeInput(
+                          'def compute_cache(seq_len) => return [MODE:CODE] English こんにちは Привет café bonjour 🚀'
+                        )
+                      }
+                      className="px-2.5 py-1 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      Test Contamination
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="probe-clean-btn"
+                      onClick={() =>
+                        setTokenProbeInput(
+                          '[MODE:CODE] def compute_cache(seq_len: int) -> float: return kv_bytes / 1024.0 <0x0A>'
+                        )
+                      }
+                      className="px-2.5 py-1 text-[11px] font-mono rounded border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                    >
+                      Test Clean Eng+Code
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="token-probe-input" className="sr-only">
+                    Candidate tokens to validate
+                  </label>
+                  <input
+                    id="token-probe-input"
+                    data-testid="token-probe-input"
+                    type="text"
+                    value={tokenProbeInput}
+                    onChange={(e) => setTokenProbeInput(e.target.value)}
+                    placeholder="Enter candidate tokens (English words, code operators, or multilingual probes)..."
+                    className="w-full px-3 py-2 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div
+                  data-testid="token-validator-verdict"
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border text-xs font-mono ${
+                    tokenValidationReport.passed
+                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                      : 'border-rose-300 dark:border-rose-800 bg-rose-50/60 dark:bg-rose-950/30 text-rose-800 dark:text-rose-300'
+                  }`}
+                >
+                  <span className="font-semibold">{tokenValidationReport.summary}</span>
+                  <span className="tabular-nums">
+                    {tokenValidationReport.acceptedCount} PASS · {tokenValidationReport.rejectedCount} REJECTED
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5" data-testid="token-validator-chips">
+                  {tokenValidationReport.tokens.map((entry, idx) => (
+                    <span
+                      key={`${entry.token}-${idx}`}
+                      title={entry.reason}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-mono ${
+                        entry.accepted
+                          ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-300'
+                          : 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 line-through'
+                      }`}
+                    >
+                      {entry.accepted ? (
+                        <Check className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <XCircle className="w-3 h-3 shrink-0" />
+                      )}
+                      <span>{entry.token}</span>
+                    </span>
+                  ))}
+                </div>
               </section>
 
               {/* Standalone prune_vocab.py Generator */}
@@ -1391,6 +1942,95 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
               </div>
 
               <div className="space-y-3 text-xs">
+                {/* Limited Resource Pool Hard RAM Cap Banner & One-Click Auto-Fit Solver */}
+                <div
+                  data-testid="limited-ram-pool-panel"
+                  className="rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/50 dark:bg-blue-950/30 p-3 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                      <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      <span>Limited Resource Pool (Hard RAM Cap)</span>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 font-mono text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="hard-ram-cap-toggle"
+                        checked={normTrain.hardRamCapEnabled}
+                        onChange={(e) => {
+                          setRamSolveLog(null);
+                          onTrainingCfgChange({
+                            ...normTrain,
+                            hardRamCapEnabled: e.target.checked,
+                          });
+                        }}
+                        className="rounded border-slate-400 text-blue-600"
+                      />
+                      <span>Enforce Cap</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        htmlFor="hard-ram-cap-gb"
+                        className="font-mono text-[11px] text-slate-600 dark:text-slate-400"
+                      >
+                        Max RAM:
+                      </label>
+                      <select
+                        id="hard-ram-cap-gb"
+                        data-testid="hard-ram-cap-select"
+                        value={normTrain.hardRamCapGb}
+                        onChange={(e) => {
+                          setRamSolveLog(null);
+                          onTrainingCfgChange({
+                            ...normTrain,
+                            hardRamCapEnabled: true,
+                            hardRamCapGb: Number(e.target.value),
+                          });
+                        }}
+                        className="px-2 py-1 text-xs font-mono font-semibold rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      >
+                        {[12, 16, 20, 24, 32, 48].map((gb) => (
+                          <option key={gb} value={gb}>
+                            {gb} GB Max
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="auto-fit-20gb-btn"
+                      onClick={handleAutoFitRamCap}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white font-medium transition-colors whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Auto-Fit Under {normTrain.hardRamCapGb} GB RAM</span>
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Trades wall-clock time for strict memory bounds via micro-batch=1 accumulation,
+                    paged 8-bit states, chunked cross-entropy, and NVMe layer streaming.
+                  </p>
+
+                  {ramSolveLog && ramSolveLog.length > 0 && (
+                    <ul
+                      data-testid="ram-solve-strategies"
+                      className="space-y-1 pt-1.5 border-t border-blue-200/70 dark:border-blue-900/70 text-[11px] font-mono text-emerald-800 dark:text-emerald-300"
+                    >
+                      {ramSolveLog.map((step, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-500" />
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
                 <div>
                   <label
                     htmlFor="train-hw-preset"
@@ -1401,13 +2041,17 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                   <select
                     id="train-hw-preset"
                     data-testid="train-hw-select"
-                    value={trainingCfg.hardwareId}
-                    onChange={(e) =>
+                    value={normTrain.hardwareId}
+                    onChange={(e) => {
+                      const nextHw = e.target.value as HardwarePresetId;
+                      setRamSolveLog(null);
                       onTrainingCfgChange({
-                        ...trainingCfg,
-                        hardwareId: e.target.value as HardwarePresetId,
-                      })
-                    }
+                        ...normTrain,
+                        hardwareId: nextHw,
+                        hardRamCapEnabled: nextHw === 'capped_20g_pool' ? true : normTrain.hardRamCapEnabled,
+                        hardRamCapGb: nextHw === 'capped_20g_pool' ? 20 : normTrain.hardRamCapGb,
+                      });
+                    }}
                     className="w-full px-3 py-2 text-xs font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
                     {HARDWARE_PRESETS.map((hw) => (
@@ -1435,9 +2079,12 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                         key={m.id}
                         type="button"
                         data-testid={`train-method-${m.id}`}
-                        onClick={() => onTrainingCfgChange({ ...trainingCfg, method: m.id })}
+                        onClick={() => {
+                          setRamSolveLog(null);
+                          onTrainingCfgChange({ ...normTrain, method: m.id });
+                        }}
                         className={`px-2.5 py-2 rounded-md font-mono font-semibold border transition-colors ${
-                          trainingCfg.method === m.id
+                          normTrain.method === m.id
                             ? 'border-blue-600 bg-blue-700 text-white dark:bg-blue-600'
                             : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
                         }`}
@@ -1451,46 +2098,52 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label
-                      htmlFor="train-lr"
+                      htmlFor="train-optimizer"
                       className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      Learning Rate
+                      Optimizer State
                     </label>
-                    <input
-                      id="train-lr"
-                      type="number"
-                      step="0.00001"
-                      value={trainingCfg.learningRate}
+                    <select
+                      id="train-optimizer"
+                      data-testid="train-optimizer-select"
+                      value={normTrain.optimizerMode}
                       onChange={(e) =>
                         onTrainingCfgChange({
-                          ...trainingCfg,
-                          learningRate: Math.max(1e-6, Number(e.target.value) || 1e-4),
+                          ...normTrain,
+                          optimizerMode: e.target.value as LowRamOptimizerMode,
                         })
                       }
-                      className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
+                      className="w-full px-2.5 py-1.5 font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="paged_adamw_8bit">Paged 8-bit AdamW</option>
+                      <option value="adafactor_zero_state">Adafactor (Zero 2nd Mom.)</option>
+                      <option value="adamw_fp32">Standard FP32 AdamW</option>
+                    </select>
                   </div>
+
                   <div>
                     <label
-                      htmlFor="train-epochs"
+                      htmlFor="train-offload"
                       className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
                     >
-                      Epochs
+                      Offload / Layer Stream
                     </label>
-                    <input
-                      id="train-epochs"
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={trainingCfg.epochs}
+                    <select
+                      id="train-offload"
+                      data-testid="train-offload-select"
+                      value={normTrain.offloadStrategy}
                       onChange={(e) =>
                         onTrainingCfgChange({
-                          ...trainingCfg,
-                          epochs: Math.min(20, Math.max(1, Number(e.target.value) || 3)),
+                          ...normTrain,
+                          offloadStrategy: e.target.value as OffloadStrategy,
                         })
                       }
-                      className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                    />
+                      className="w-full px-2.5 py-1.5 font-mono rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="none">In-Memory Only</option>
+                      <option value="cpu_paged_offload">CPU Paged Offload</option>
+                      <option value="nvme_layer_streaming">NVMe Layer Streaming</option>
+                    </select>
                   </div>
 
                   <div>
@@ -1505,11 +2158,79 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                       type="number"
                       min={1}
                       max={32}
-                      value={trainingCfg.batchSize}
+                      value={normTrain.batchSize}
                       onChange={(e) =>
                         onTrainingCfgChange({
-                          ...trainingCfg,
-                          batchSize: Math.min(32, Math.max(1, Number(e.target.value) || 2)),
+                          ...normTrain,
+                          batchSize: Math.min(32, Math.max(1, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="train-accum"
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Grad Accum (Eff: {trainingAudit.effectiveBatchSize})
+                    </label>
+                    <input
+                      id="train-accum"
+                      type="number"
+                      min={1}
+                      max={128}
+                      value={normTrain.gradAccumSteps}
+                      onChange={(e) =>
+                        onTrainingCfgChange({
+                          ...normTrain,
+                          gradAccumSteps: Math.min(128, Math.max(1, Number(e.target.value) || 16)),
+                        })
+                      }
+                      className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="train-lr"
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Learning Rate
+                    </label>
+                    <input
+                      id="train-lr"
+                      type="number"
+                      step="0.00001"
+                      value={normTrain.learningRate}
+                      onChange={(e) =>
+                        onTrainingCfgChange({
+                          ...normTrain,
+                          learningRate: Math.max(1e-6, Number(e.target.value) || 1e-4),
+                        })
+                      }
+                      className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="train-epochs"
+                      className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Epochs
+                    </label>
+                    <input
+                      id="train-epochs"
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={normTrain.epochs}
+                      onChange={(e) =>
+                        onTrainingCfgChange({
+                          ...normTrain,
+                          epochs: Math.min(20, Math.max(1, Number(e.target.value) || 3)),
                         })
                       }
                       className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
@@ -1525,10 +2246,10 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                     </label>
                     <select
                       id="train-seq"
-                      value={trainingCfg.seqLength}
+                      value={normTrain.seqLength}
                       onChange={(e) =>
                         onTrainingCfgChange({
-                          ...trainingCfg,
+                          ...normTrain,
                           seqLength: Number(e.target.value),
                         })
                       }
@@ -1551,10 +2272,10 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                     </label>
                     <select
                       id="train-lora-r"
-                      value={trainingCfg.loraRank}
+                      value={normTrain.loraRank}
                       onChange={(e) => {
                         const r = Number(e.target.value);
-                        onTrainingCfgChange({ ...trainingCfg, loraRank: r, loraAlpha: r * 2 });
+                        onTrainingCfgChange({ ...normTrain, loraRank: r, loraAlpha: r * 2 });
                       }}
                       className="w-full px-3 py-1.5 font-mono tabular-nums rounded-md border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     >
@@ -1565,32 +2286,56 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
                       ))}
                     </select>
                   </div>
+                </div>
 
-                  <div className="flex items-end">
-                    <label className="w-full flex items-center gap-2 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={trainingCfg.gradCheckpoint}
-                        onChange={(e) =>
-                          onTrainingCfgChange({
-                            ...trainingCfg,
-                            gradCheckpoint: e.target.checked,
-                          })
-                        }
-                        className="rounded border-slate-400 text-blue-600"
-                      />
-                      <span className="font-mono text-slate-700 dark:text-slate-300">
-                        Grad Ckpt
-                      </span>
-                    </label>
-                  </div>
+                {/* Low-RAM Kernel Toggles */}
+                <div className="grid grid-cols-3 gap-2">
+                  <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={normTrain.gradCheckpoint}
+                      onChange={(e) =>
+                        onTrainingCfgChange({ ...normTrain, gradCheckpoint: e.target.checked })
+                      }
+                      className="rounded border-slate-400 text-blue-600"
+                    />
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">
+                      Grad Ckpt
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={normTrain.chunkedCrossEntropy}
+                      onChange={(e) =>
+                        onTrainingCfgChange({ ...normTrain, chunkedCrossEntropy: e.target.checked })
+                      }
+                      className="rounded border-slate-400 text-blue-600"
+                    />
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">
+                      Chunked CE
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={normTrain.activationOffload}
+                      onChange={(e) =>
+                        onTrainingCfgChange({ ...normTrain, activationOffload: e.target.checked })
+                      }
+                      className="rounded border-slate-400 text-blue-600"
+                    />
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate">
+                      Act Offload
+                    </span>
+                  </label>
                 </div>
               </div>
 
-              {/* Memory Fit Audit Box */}
+              {/* Memory Fit Audit & 4-Bucket Breakdown + Time-vs-RAM Trade-off Box */}
               <div
                 data-testid="training-memory-audit"
-                className={`rounded-md border p-3.5 text-xs space-y-1.5 ${
+                className={`rounded-md border p-3.5 text-xs space-y-2.5 ${
                   trainingAudit.fitsAfterPrune
                     ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30'
                     : 'border-rose-300 dark:border-rose-800 bg-rose-50/60 dark:bg-rose-950/30'
@@ -1598,16 +2343,72 @@ export const SpecializationWorkbench: React.FC<SpecializationWorkbenchProps> = (
               >
                 <div className="flex items-center justify-between font-mono font-semibold">
                   <span className="text-slate-900 dark:text-slate-100">
-                    {trainingAudit.fitsAfterPrune ? 'FITS HARDWARE ENVELOPE' : 'EXCEEDS MEMORY CEILING'}
+                    {trainingAudit.fitsAfterPrune
+                      ? `FITS ${normTrain.hardRamCapEnabled ? `${normTrain.hardRamCapGb} GB POOL` : 'HARDWARE ENVELOPE'}`
+                      : `EXCEEDS ${normTrain.hardRamCapEnabled ? `${normTrain.hardRamCapGb} GB CAP` : 'MEMORY CEILING'}`}
                   </span>
                   <span className="tabular-nums text-slate-700 dark:text-slate-200">
-                    {trainingAudit.prunedPeakGb} / {trainingAudit.hardware.effectiveCeilingGb} GB
+                    {trainingAudit.prunedPeakGb} / {trainingAudit.effectiveCapGb} GB
                   </span>
                 </div>
-                <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                  Baseline peak {trainingAudit.baselinePeakGb} GB &rarr; Pruned peak{' '}
-                  {trainingAudit.prunedPeakGb} GB (-{trainingAudit.vramSavedGb} GB reclaimed · ~
-                  {trainingAudit.estTokensPerSec} tok/s)
+
+                {/* 4-Bucket Stacked Memory Bar against Cap Line */}
+                {(() => {
+                  const scaleGb = Math.max(trainingAudit.effectiveCapGb * 1.15, trainingAudit.prunedPeakGb);
+                  const wPct = (v: number) => `${Math.min(100, (v / scaleGb) * 100).toFixed(1)}%`;
+                  const capPct = `${Math.min(100, (trainingAudit.effectiveCapGb / scaleGb) * 100).toFixed(1)}%`;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="relative h-3 w-full rounded bg-slate-200 dark:bg-slate-800 overflow-hidden flex">
+                        <div
+                          style={{ width: wPct(trainingAudit.breakdown.weightsResidentGb) }}
+                          className="h-full bg-blue-600"
+                          title={`Resident Weights: ${trainingAudit.breakdown.weightsResidentGb} GB`}
+                        />
+                        <div
+                          style={{ width: wPct(trainingAudit.breakdown.optimizerAndGradGb) }}
+                          className="h-full bg-violet-500"
+                          title={`Optimizer & Gradients: ${trainingAudit.breakdown.optimizerAndGradGb} GB`}
+                        />
+                        <div
+                          style={{ width: wPct(trainingAudit.breakdown.activationsAndLogitsGb) }}
+                          className="h-full bg-amber-500"
+                          title={`Activations & Logits: ${trainingAudit.breakdown.activationsAndLogitsGb} GB`}
+                        />
+                        <div
+                          style={{ width: wPct(trainingAudit.breakdown.runtimeOverheadGb) }}
+                          className="h-full bg-slate-500"
+                          title={`Runtime Overhead: ${trainingAudit.breakdown.runtimeOverheadGb} GB`}
+                        />
+                        <div
+                          style={{ left: capPct }}
+                          className="absolute top-0 bottom-0 w-0.5 bg-rose-400"
+                          title={`Usable Cap: ${trainingAudit.effectiveCapGb} GB`}
+                        />
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono text-[10px] tabular-nums text-slate-600 dark:text-slate-300">
+                        <span>W: {trainingAudit.breakdown.weightsResidentGb}G</span>
+                        <span>Opt: {trainingAudit.breakdown.optimizerAndGradGb}G</span>
+                        <span>Act: {trainingAudit.breakdown.activationsAndLogitsGb}G</span>
+                        <span>Sys: {trainingAudit.breakdown.runtimeOverheadGb}G</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                  <span>
+                    Baseline {trainingAudit.baselinePeakGb}G &rarr;{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      {trainingAudit.prunedPeakGb}G
+                    </strong>{' '}
+                    ({trainingAudit.headroomGb >= 0 ? `+${trainingAudit.headroomGb}G free` : `${trainingAudit.headroomGb}G over`})
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-200">
+                    <Clock className="w-3 h-3" />
+                    {trainingAudit.slowdownFactor}x time · ~{trainingAudit.estTokensPerSec} tok/s (~
+                    {trainingAudit.estWallClockMinutesPer1MTokens}m/1M)
+                  </span>
                 </div>
               </div>
             </section>

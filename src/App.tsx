@@ -26,6 +26,11 @@ import {
   Moon,
   RotateCcw,
   Sliders,
+  Workflow,
+  Search,
+  Pin,
+  Download,
+  Upload,
 } from 'lucide-react';
 import {
   DOMAIN_MAPPINGS,
@@ -67,10 +72,19 @@ import { RegistryPipelineLab } from './components/RegistryPipelineLab';
 import { DecisionTreeFactoryLab } from './components/DecisionTreeFactoryLab';
 import { UaiContractsLab } from './components/UaiContractsLab';
 import { SpecializationWorkbench } from './components/SpecializationWorkbench';
+import { SiaWorkbench } from './components/SiaWorkbench';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { WorkflowPipelineBar } from './components/WorkflowPipelineBar';
+import { sha256HexSync } from './engine/sia';
+import {
+  buildWorkspaceSnapshot,
+  validateWorkspaceSnapshotText,
+} from './engine/workspaceBackup';
 import {
   SPECIALIZATION_PROFILES,
   computeVocabPruneProjection,
   createSeedSamplesForMode,
+  estimateTrainingMemoryAudit,
   type SpecializationMode,
   type SupportedCodeLanguage,
   type SyntheticDatasetSample,
@@ -103,6 +117,8 @@ interface PersistedWorkspace {
   pipelineNodes: PipelineNode[];
   p0Checks: Record<string, boolean>;
   specialization: SpecializationWorkspaceState;
+  pinnedDomains: string[];
+  pipelineBarCollapsed: boolean;
 }
 
 const DEFAULT_P0_CHECKS: Record<string, boolean> = {
@@ -137,28 +153,37 @@ function createInitialSpecializationState(): SpecializationWorkspaceState {
       stripOtherMultilingual: true,
       alignMultiple64: true,
       weightPrecisionBytes: 2,
-      targetHardwareId: 'cuda_rtx5070_12g',
+      targetHardwareId: 'capped_20g_pool',
+      strictEnglishCodeOnly: true,
+      monolingualVocabCap: 49152,
+      tokenizerAlgorithm: 'bpe',
     },
     samples: createSeedSamplesForMode(defaultMode, defaultLangs),
     trainingCfg: {
-      hardwareId: 'cuda_rtx5070_12g',
+      hardwareId: 'capped_20g_pool',
       method: 'qlora',
       learningRate: 0.0002,
-      batchSize: 2,
-      gradAccumSteps: 8,
+      batchSize: 1,
+      gradAccumSteps: 16,
       seqLength: 8192,
       epochs: 3,
       loraRank: 32,
       loraAlpha: 64,
       gradCheckpoint: true,
       hybridCodeRatioPct: 70,
+      hardRamCapEnabled: true,
+      hardRamCapGb: 20,
+      optimizerMode: 'paged_adamw_8bit',
+      offloadStrategy: 'cpu_paged_offload',
+      chunkedCrossEntropy: true,
+      activationOffload: false,
     },
   };
 }
 
 function createInitialWorkspace(): PersistedWorkspace {
   return {
-    activeDomain: 'specialization',
+    activeDomain: 'sia',
     operatingLevel: 'research',
     theme: 'dark',
     subjects: INITIAL_SUBJECTS,
@@ -171,6 +196,8 @@ function createInitialWorkspace(): PersistedWorkspace {
     pipelineNodes: INITIAL_PIPELINE_NODES,
     p0Checks: DEFAULT_P0_CHECKS,
     specialization: createInitialSpecializationState(),
+    pinnedDomains: ['sia', 'specialization', 'training', 'uai1'],
+    pipelineBarCollapsed: false,
   };
 }
 
@@ -235,6 +262,13 @@ function loadWorkspace(): PersistedWorkspace {
                   : defaults.specialization.samples,
             }
           : defaults.specialization,
+      pinnedDomains: Array.isArray(parsed.pinnedDomains)
+        ? parsed.pinnedDomains.filter((id): id is string => typeof id === 'string')
+        : defaults.pinnedDomains,
+      pipelineBarCollapsed:
+        typeof parsed.pipelineBarCollapsed === 'boolean'
+          ? parsed.pipelineBarCollapsed
+          : defaults.pipelineBarCollapsed,
     };
   } catch {
     return createInitialWorkspace();
@@ -258,6 +292,7 @@ const DOMAIN_ICONS: Record<string, React.ComponentType<{ className?: string }>> 
   dtevolve: GitBranch,
   uai1: Scale,
   specialization: Sliders,
+  sia: Workflow,
 };
 
 const NAV_GROUPS: Array<{ id: 'control' | 'core' | 'evolution' | 'runtime'; label: string }> = [
@@ -298,16 +333,40 @@ export default function App() {
   const [state, setState] = useState<PersistedWorkspace>(() => loadWorkspace());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [aneHandoff, setAneHandoff] = useState<AneHandoffPayload | null>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [sidebarQuery, setSidebarQuery] = useState('');
+  const [lastHandoffNote, setLastHandoffNote] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [lastAutosavedAt, setLastAutosavedAt] = useState<string>(() =>
+    new Date().toISOString().slice(11, 19)
+  );
+  const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Sync theme to html root and persist workspace state
   useEffect(() => {
     document.documentElement.classList.toggle('dark', state.theme === 'dark');
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      setLastAutosavedAt(new Date().toISOString().slice(11, 19));
     } catch {
       // Ignore storage quota issues
     }
   }, [state]);
+
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const activeMapping =
     DOMAIN_MAPPINGS.find((d) => d.id === state.activeDomain) ?? DOMAIN_MAPPINGS[0];
@@ -536,66 +595,335 @@ export default function App() {
   const handleResetWorkspace = () => {
     const fresh = createInitialWorkspace();
     setState({ ...fresh, theme: state.theme });
+    setLastHandoffNote(null);
+    setBackupNotice(null);
   };
 
-  const renderSidebarNav = () => (
-    <nav aria-label="UMEP Domains" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-      {NAV_GROUPS.map((group) => {
-        const items = DOMAIN_MAPPINGS.filter((d) => d.group === group.id);
-        return (
-          <div key={group.id}>
-            <div className="px-2.5 mb-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              {group.label}
-            </div>
-            <div className="space-y-0.5">
-              {items.map((item) => {
-                const Icon = DOMAIN_ICONS[item.id] ?? LayoutDashboard;
-                const isActive = state.activeDomain === item.id;
-                const dimmed =
-                  (state.operatingLevel === 'standard' && item.minLevel !== 'standard') ||
-                  (state.operatingLevel === 'advanced' && item.minLevel === 'research');
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateDomain(item.id)}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-xs rounded-md transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
-                      isActive
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-semibold'
-                        : dimmed
-                        ? 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-700 dark:hover:text-slate-300'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 font-medium'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0 opacity-85" />
-                      <span className="truncate">{item.shortName}</span>
-                    </span>
-                    {item.minLevel !== 'standard' && (
-                      <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
-                        {item.minLevel === 'research' ? 'R' : 'A'}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
-    </nav>
-  );
+  const handleTogglePinDomain = (domainId: string) => {
+    setState((prev) => {
+      const exists = prev.pinnedDomains.includes(domainId);
+      return {
+        ...prev,
+        pinnedDomains: exists
+          ? prev.pinnedDomains.filter((id) => id !== domainId)
+          : [...prev.pinnedDomains, domainId],
+      };
+    });
+  };
+
+  const handleExportWorkspaceBackup = () => {
+    const artifact = buildWorkspaceSnapshot(state);
+    const blob = new Blob([artifact.jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = artifact.filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupNotice({
+      kind: 'success',
+      text: `Exported ${artifact.filename} (${artifact.summary.subjectsCount} subjects, ${artifact.summary.datasetsCount} datasets, ${artifact.summary.jobsCount} jobs · SHA-256 ${artifact.sha256.slice(0, 12)}…)`,
+    });
+  };
+
+  const handleImportWorkspaceBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const validated = validateWorkspaceSnapshotText<PersistedWorkspace>(text);
+      if (!validated.ok) {
+        setBackupNotice({ kind: 'error', text: validated.error });
+        return;
+      }
+      const defaults = createInitialWorkspace();
+      setState({
+        ...defaults,
+        ...validated.workspace,
+        subjects: validated.workspace.subjects.map(normalizeSubjectOwnership),
+        pinnedDomains: Array.isArray(validated.workspace.pinnedDomains)
+          ? validated.workspace.pinnedDomains
+          : defaults.pinnedDomains,
+      });
+      setBackupNotice({
+        kind: 'success',
+        text: `Restored ${file.name} (SHA-256 ${validated.checksum.slice(0, 12)}… verified · ${validated.summary.subjectsCount} subjects, ${validated.summary.jobsCount} jobs).`,
+      });
+    } catch {
+      setBackupNotice({ kind: 'error', text: `Failed to read workspace backup ${file.name}.` });
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   const specProjection = computeVocabPruneProjection({
     ...state.specialization.prunerCfg,
     mode: state.specialization.mode,
   });
+  const specTrainAudit = estimateTrainingMemoryAudit(
+    state.specialization.trainingCfg,
+    specProjection
+  );
   const specTotalTokens = state.specialization.samples.reduce(
     (sum, s) => sum + s.audit.estimatedTokens,
     0
   );
   const specPassedCount = state.specialization.samples.filter((s) => s.audit.passed).length;
+
+  const handlePromoteSpecializationToPipeline = () => {
+    const now = new Date().toISOString();
+    const profile = SPECIALIZATION_PROFILES[state.specialization.mode];
+    const seedKey = `${state.specialization.mode}|${state.specialization.prunerCfg.baseModelId}|${specProjection.prunedVocabSize}|${state.specialization.samples.length}|${Date.now()}`;
+    const digest = sha256HexSync(seedKey);
+    const shortTag = digest.slice(0, 6);
+
+    const promotedDataset: DatasetRecord = {
+      id: `ds-spec-${shortTag}`,
+      name: `${profile.shortLabel} (${state.specialization.selectedLanguages.slice(0, 2).join(', ')})`,
+      format: 'JSONL',
+      modality: state.specialization.mode === 'mode_a_english' ? 'Text / Instruction' : 'Code / Unit-Test',
+      samples: Math.max(state.specialization.samples.length, 1),
+      estimatedTokensM: Number(Math.max(0.01, specTotalTokens / 1_000_000).toFixed(3)),
+      duplicatePct: 0.0,
+      piiFlags: 0,
+      contaminationRisk: 'Audited Clean',
+      qualityScore: 96.4,
+      preferredNode:
+        state.specialization.trainingCfg.hardwareId === 'capped_20g_pool'
+          ? '20G RAM Pool (RTX 5070 / M5)'
+          : state.specialization.trainingCfg.hardwareId,
+      sha256: digest,
+      singleLineJsonlVerified: true,
+    };
+
+    const leaseId = `lease-spec-${shortTag}`;
+    const promotedJob: JobLeaseRecord = {
+      jobId: `job-spec-${shortTag}`,
+      title: `${profile.shortLabel} · ${specProjection.prunedVocabSize.toLocaleString()} Vocab (${specTrainAudit.effectiveCapGb}G Cap)`,
+      domain: '04. Training & Fine-Tuning',
+      method: `${state.specialization.trainingCfg.method.toUpperCase()} (${state.specialization.trainingCfg.optimizerMode})`,
+      modelName: `${state.specialization.prunerCfg.baseModelId}-en-code-${shortTag}`,
+      trustTier: 'extensions',
+      nodeId:
+        state.specialization.trainingCfg.hardwareId === 'capped_20g_pool'
+          ? 'rtx5070-20g-capped'
+          : state.specialization.trainingCfg.hardwareId,
+      leaseId,
+      fencingToken: state.jobs.length + 12,
+      outcome: 'WARMING_UP',
+      currentStep: 0,
+      totalSteps: Math.max(100, state.specialization.trainingCfg.epochs * 200),
+      loss: 2.18,
+      tokensPerSec: 46.5,
+      peakMemoryGb: specTrainAudit.prunedPeakGb,
+      telemetryFile: `~/umep/logs/${leaseId}.jsonl`,
+      checkpointStatus: 'verified_staged',
+    };
+
+    const promotedSubject: EngineeringSubject = {
+      id: `subj-spec-${shortTag}`,
+      subjectKind: 'neural_network',
+      schemaVersion: 'umep.subject.v1',
+      maturity: 'TRAINING',
+      trustTier: 'extensions',
+      identity: {
+        name: promotedJob.modelName,
+        version: '0.1.0-spec',
+        architectureId: state.specialization.prunerCfg.baseModelId,
+        architectureVersion: '1.0',
+        family: `English+Code Monolingual (${specProjection.prunedVocabSize.toLocaleString()} vocab)`,
+      },
+      artifacts: [
+        {
+          role: 'weights',
+          relativePath: `weights/${promotedJob.modelName}.safetensors`,
+          sha256: digest,
+          sizeBytes: Math.round(specTrainAudit.prunedPeakGb * 0.45 * 1024 ** 3),
+          format: 'safetensors',
+        },
+        {
+          role: 'tokenizer',
+          relativePath: `tokenizer/en_code_${specProjection.prunedVocabSize}.json`,
+          sha256: sha256HexSync(`tok:${digest}`),
+          sizeBytes: 3_400_000,
+          format: 'bpe-json',
+        },
+      ],
+      resourceProfile: {
+        parameterCount: Math.round((12_000 - specProjection.removedParamsM) * 1_000_000),
+        staticFootprintBytes: Math.round(specTrainAudit.prunedPeakGb * 0.45 * 1024 ** 3),
+        minimumVramBytes: Math.round(specTrainAudit.prunedPeakGb * 1024 ** 3),
+        minimumRamBytes: Math.round(specTrainAudit.effectiveCapGb * 1024 ** 3),
+        supportedBackends: ['cuda', 'metal_mlx', 'cpu'],
+      },
+      declaredCapabilities: ['english_code_monolingual', 'qlora_20g_capped', 'uai1_evidence_bound'],
+      extensions: {},
+      tokenizerSha256: sha256HexSync(`tok:${digest}`),
+      createdAt: now,
+      ownership: {
+        ownerId: 'umep-owner@local',
+        ownersHash: digest,
+        generatedAt: now,
+        bindingScheme: 'UMEP-OWNER-HASH-SHA256-v1',
+        genesisPayloadDigest: digest,
+      },
+      lineage: {
+        artifactSha256: digest,
+        ownersHash: digest,
+        ownerId: 'umep-owner@local',
+        producingCapabilityId: 'umep.specialization.promote',
+        producingCapabilityVersion: '1.0.0',
+        operatorBundleSha256: sha256HexSync('bundle:spec-promote'),
+        runtimeEnvironmentHash: sha256HexSync(`env:${state.specialization.trainingCfg.hardwareId}`),
+        sourceArtifactHashes: [promotedDataset.sha256],
+        jobId: promotedJob.jobId,
+        leaseId,
+        fencingToken: promotedJob.fencingToken,
+        producedAt: now,
+      },
+    };
+
+    const promotedCommit: ArtifactCommitRecord = {
+      commitId: `cmt-${shortTag}`,
+      artifactSha256: digest,
+      ownersHash: digest,
+      ownerId: 'umep-owner@local',
+      modelName: promotedJob.modelName,
+      sizeBytes: promotedSubject.resourceProfile.staticFootprintBytes,
+      commitState: 'STAGED_VERIFIED',
+      stagingDirPath: `~/umep/cas/.staging/${leaseId}`,
+      casTargetPath: `~/umep/cas/objects/${digest.slice(0, 2)}/${digest.slice(2, 16)}`,
+      sameFilesystemMount: true,
+      leaseId,
+      fencingToken: promotedJob.fencingToken,
+      committedAt: now,
+    };
+
+    setState((prev) => ({
+      ...prev,
+      activeDomain: 'training',
+      datasets: [promotedDataset, ...prev.datasets],
+      jobs: [promotedJob, ...prev.jobs],
+      subjects: [promotedSubject, ...prev.subjects],
+      commits: [promotedCommit, ...prev.commits],
+    }));
+
+    setLastHandoffNote(
+      `Promoted ${promotedJob.jobId} (${specTrainAudit.prunedPeakGb}/${specTrainAudit.effectiveCapGb}G) + dataset ${promotedDataset.id} + CAS subject ${promotedSubject.identity.name}.`
+    );
+  };
+
+  const renderSidebarItem = (item: (typeof DOMAIN_MAPPINGS)[number], pinnedSection = false) => {
+    const Icon = DOMAIN_ICONS[item.id] ?? LayoutDashboard;
+    const isActive = state.activeDomain === item.id;
+    const isPinned = state.pinnedDomains.includes(item.id);
+    const dimmed =
+      (state.operatingLevel === 'standard' && item.minLevel !== 'standard') ||
+      (state.operatingLevel === 'advanced' && item.minLevel === 'research');
+    return (
+      <div
+        key={`${pinnedSection ? 'pin-' : ''}${item.id}`}
+        className="group flex items-center gap-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => navigateDomain(item.id)}
+          aria-current={isActive ? 'page' : undefined}
+          className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-md transition-colors text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+            isActive
+              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-semibold'
+              : dimmed
+              ? 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-700 dark:hover:text-slate-300'
+              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 font-medium'
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
+            <span className="truncate">{item.shortName}</span>
+          </span>
+          {item.minLevel !== 'standard' && (
+            <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+              {item.minLevel === 'research' ? 'R' : 'A'}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          data-testid={`pin-domain-${item.id}`}
+          onClick={() => handleTogglePinDomain(item.id)}
+          aria-label={isPinned ? `Unpin ${item.shortName}` : `Pin ${item.shortName}`}
+          title={isPinned ? 'Unpin lab' : 'Pin lab to top'}
+          className={`p-1 rounded transition-opacity ${
+            isPinned
+              ? 'text-amber-500 opacity-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+              : 'text-slate-400 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-slate-700 dark:hover:text-slate-200'
+          }`}
+        >
+          <Pin className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  };
+
+  const renderSidebarNav = () => {
+    const q = sidebarQuery.trim().toLowerCase();
+    const pinnedItems = DOMAIN_MAPPINGS.filter(
+      (d) =>
+        state.pinnedDomains.includes(d.id) &&
+        (!q || `${d.shortName} ${d.name} ${d.id}`.toLowerCase().includes(q))
+    );
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0">
+        <div className="px-3 pt-3 pb-1 shrink-0">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              data-testid="sidebar-filter-input"
+              aria-label="Filter engineering labs"
+              value={sidebarQuery}
+              onChange={(e) => setSidebarQuery(e.target.value)}
+              placeholder="Filter 17 labs..."
+              className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-600"
+            />
+          </div>
+        </div>
+
+        <nav aria-label="UMEP Domains" className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+          {pinnedItems.length > 0 && (
+            <div data-testid="sidebar-pinned-group">
+              <div className="px-2.5 mb-1 text-[11px] font-medium uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Pinned Labs ({pinnedItems.length})
+              </div>
+              <div className="space-y-0.5">
+                {pinnedItems.map((item) => renderSidebarItem(item, true))}
+              </div>
+            </div>
+          )}
+
+          {NAV_GROUPS.map((group) => {
+            const items = DOMAIN_MAPPINGS.filter(
+              (d) =>
+                d.group === group.id &&
+                (!q || `${d.shortName} ${d.name} ${d.id}`.toLowerCase().includes(q))
+            );
+            if (items.length === 0) return null;
+            return (
+              <div key={group.id}>
+                <div className="px-2.5 mb-1 text-[11px] font-medium uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  {group.label}
+                </div>
+                <div className="space-y-0.5">{items.map((item) => renderSidebarItem(item))}</div>
+              </div>
+            );
+          })}
+        </nav>
+      </div>
+    );
+  };
+
+
 
   const renderSidebarSpecCard = () => (
     <div
@@ -617,19 +945,31 @@ export default function App() {
       <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
         {SPECIALIZATION_PROFILES[state.specialization.mode].shortLabel}
       </div>
-      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 font-mono text-[11px] tabular-nums">
-        <div>
+      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200/80 dark:border-slate-800/80 font-mono text-[10.5px] tabular-nums">
+        <div className="min-w-0">
           <div className="text-[10px] text-slate-500">Params / VRAM</div>
-          <div className="text-emerald-700 dark:text-emerald-400 font-semibold">
-            -{specProjection.removedParamsM}M · +{specProjection.freedVramBf16Gb.toFixed(2)}G
+          <div className="text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap truncate">
+            -{specProjection.removedParamsM}M / +{specProjection.freedVramBf16Gb.toFixed(1)}G
           </div>
         </div>
-        <div>
+        <div className="min-w-0">
           <div className="text-[10px] text-slate-500">Dataset Tokens</div>
-          <div className="text-slate-800 dark:text-slate-200 font-semibold">
+          <div className="text-slate-800 dark:text-slate-200 font-semibold whitespace-nowrap truncate">
             {specTotalTokens.toLocaleString()} ({specPassedCount}/{state.specialization.samples.length})
           </div>
         </div>
+      </div>
+      <div className="pt-1 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between font-mono text-[10px] tabular-nums">
+        <span className="text-slate-500">RAM Pool Cap</span>
+        <span
+          className={
+            specTrainAudit.fitsAfterPrune
+              ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+              : 'text-rose-600 dark:text-rose-400 font-semibold'
+          }
+        >
+          {specTrainAudit.prunedPeakGb} / {specTrainAudit.effectiveCapGb}G
+        </span>
       </div>
     </div>
   );
@@ -704,7 +1044,47 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="open-command-palette-btn"
+              onClick={() => setCommandPaletteOpen(true)}
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Search</span>
+              <span className="hidden sm:inline font-mono text-[10px] text-slate-400">⌘K</span>
+            </button>
+
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept=".json"
+              onChange={handleImportWorkspaceBackup}
+              className="hidden"
+              aria-label="Import workspace JSON backup file"
+            />
+            <button
+              type="button"
+              data-testid="workspace-backup-export-btn"
+              onClick={handleExportWorkspaceBackup}
+              title={`Autosaved ${lastAutosavedAt}Z · Export full SHA-256 JSON backup`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Backup</span>
+            </button>
+            <button
+              type="button"
+              data-testid="workspace-backup-import-btn"
+              onClick={() => backupFileInputRef.current?.click()}
+              title="Restore signed workspace JSON backup"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Restore</span>
+            </button>
+
             {/* Operating Level Segmented Control */}
             <div
               role="group"
@@ -716,7 +1096,7 @@ export default function App() {
                   key={lvl}
                   type="button"
                   onClick={() => setState((prev) => ({ ...prev, operatingLevel: lvl }))}
-                  className={`px-2.5 py-1 rounded capitalize transition-colors whitespace-nowrap ${
+                  className={`px-2 py-1 rounded capitalize transition-colors whitespace-nowrap ${
                     state.operatingLevel === lvl
                       ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 font-medium shadow-xs'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -732,10 +1112,9 @@ export default function App() {
               onClick={handleResetWorkspace}
               title="Reset workspace state to frozen seed fixtures"
               aria-label="Reset workspace state"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Reset</span>
             </button>
 
             <button
@@ -750,6 +1129,45 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* Guided End-to-End Cross-Lab Pipeline Bar */}
+        <WorkflowPipelineBar
+          activeDomain={state.activeDomain}
+          collapsed={state.pipelineBarCollapsed}
+          onToggleCollapse={() =>
+            setState((prev) => ({ ...prev, pipelineBarCollapsed: !prev.pipelineBarCollapsed }))
+          }
+          onNavigateDomain={navigateDomain}
+          onPromoteSpecialization={handlePromoteSpecializationToPipeline}
+          specLabel={SPECIALIZATION_PROFILES[state.specialization.mode].shortLabel}
+          ramFitsCap={specTrainAudit.fitsAfterPrune}
+          ramUsageText={`${specTrainAudit.prunedPeakGb}/${specTrainAudit.effectiveCapGb}G`}
+          datasetCount={state.datasets.length}
+          activeJobCount={state.jobs.length}
+          subjectCount={state.subjects.length}
+          lastHandoffNote={lastHandoffNote}
+        />
+
+        {backupNotice && (
+          <div
+            data-testid="workspace-backup-notice"
+            className={`px-4 sm:px-6 py-2 border-b text-xs font-mono flex items-center justify-between gap-2 ${
+              backupNotice.kind === 'success'
+                ? 'border-emerald-200 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                : 'border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+            }`}
+          >
+            <span>{backupNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setBackupNotice(null)}
+              aria-label="Dismiss backup notice"
+              className="text-current opacity-70 hover:opacity-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Active Domain Main Workspace */}
         <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
@@ -893,8 +1311,26 @@ export default function App() {
               }
             />
           )}
+          {state.activeDomain === 'sia' && <SiaWorkbench />}
         </main>
       </div>
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        activeDomain={state.activeDomain}
+        pinnedDomains={state.pinnedDomains}
+        subjects={state.subjects}
+        datasets={state.datasets}
+        jobs={state.jobs}
+        onNavigateDomain={navigateDomain}
+        onPromoteSpecialization={handlePromoteSpecializationToPipeline}
+        onExportBackup={handleExportWorkspaceBackup}
+        onTriggerImportBackup={() => backupFileInputRef.current?.click()}
+        onToggleTheme={() =>
+          setState((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))
+        }
+      />
     </div>
   );
 }

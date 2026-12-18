@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import {
   ARCHITECTURE_PRESETS,
   validateArchitectureConfig,
@@ -8,8 +9,33 @@ import {
   createEngineeringSubjectFromArchitecture,
   computeModelOwnersHash,
   verifyModelOwnersHash,
+  analyzeEnglishCodeGenesisCapacity,
+  applyEnglishCodeOnlyMaxCapacity,
 } from './architecture';
 import { INITIAL_SUBJECTS } from './contracts';
+import {
+  UGIR_PROPERTIES,
+  UPLOADED_LINEAGE_SCRIPTS,
+  USM_SUBSYSTEMS,
+  evaluateSeveTransformation,
+  evaluateUaesAuthorization,
+  runUcreReasoningCycle,
+  sampleHardwareTelemetryTick,
+  scheduleUriWorkload,
+  simulateSiaAcceptanceRun,
+} from './sia';
+import {
+  SAMPLE_M5_POWERMETRICS_JSONL,
+  SAMPLE_NVIDIA_SMI_CSV,
+  generateCollectorScript,
+  normalizeIngestedTelemetryPayload,
+  parseHardwareLogText,
+} from './telemetryBridge';
+import {
+  WORKSPACE_BACKUP_SCHEMA,
+  buildWorkspaceSnapshot,
+  validateWorkspaceSnapshotText,
+} from './workspaceBackup';
 import {
   createSeedTokenizerSemantics,
   validateSpeculativePair,
@@ -83,19 +109,44 @@ import {
   UaiOutcomeStore,
   aggregateOutcomes,
   applyLiveStreamEvent,
+  buildSignedCryptoJoinAuditReportJsonl,
   compareEuclideanConventions,
+  createAdversarialOutcomesJsonl,
   deriveOutcomeId,
   deriveSubseed,
   evaluateAdaptationPolicyGate,
   evaluateAuthority,
+  evaluateDualPopulationWilsonScenario,
   evaluateVerifiedOutcome,
+  exportWalEvidenceLedgerArtifact,
+  hmacSha256Hex,
   ingestToolCompleted,
+  reconcileOutcomesJsonl,
   reconstructTrace,
   runCryptoJoinAndRetrySuite,
+  runRetryWilsonTestSuite,
   runUai1ConformanceSuite,
   splitMix64Sequence,
+  verifySignedAuditReportJsonl,
   wilsonInterval,
 } from './uai';
+import {
+  DEFAULT_QAT_PROFILES,
+  EVR_ADAPTIVE_CACHES,
+  EVR_EVOLUTION_LOOPS,
+  EVR_OMEGA_ENGINES,
+  MATURITY_SEQUENCE,
+  SAMPLE_UCGI_IR_GRAPH,
+  UCGI_STAGES,
+  UCGI_VALIDATION_LEVELS,
+  UFKB_BENCHMARK_CANDIDATES,
+  UNIVERSAL_LOADER_ADAPTERS,
+  computeQualityAdjustedThroughput,
+  computeRelativeL2Error,
+  simulateEvrDigitalTwinScenario,
+  solveUcgiParetoFrontier,
+  validateUcgiIrGraph,
+} from './evrUcgi';
 import {
   DT_BUILTIN_PRESETS,
   ONBOARDING_PROFILE_TEMPLATES,
@@ -121,11 +172,17 @@ import {
   auditSpecializationSample,
   buildZipBytes,
   cleanNonEnglishFromText,
+  computeMonolingualBranchAllocation,
   computeVocabPruneProjection,
   createSeedSamplesForMode,
   estimateTrainingMemoryAudit,
+  evaluateShortTermMemoryArchitecture,
   generateExportBundleFiles,
   generatePruneVocabPy,
+  normalizeTrainingBundleConfig,
+  solveForRamBudget,
+  validatePrunerConfigStrict,
+  validateTokenizerCandidates,
 } from './specialization';
 
 test('Architecture validator catches GQA divisibility and MoE active > total invariants', () => {
@@ -1501,10 +1558,830 @@ test('LLM Specialization Workbench: Strict-English gatekeeper enforces Mode A/B/
   }
 });
 
+test('Limited Resource Pool (20 GB Max RAM Cap): auto-solver fits all 4B/12B/14B/20B models under 19.2 GB usable ceiling', () => {
+  const cappedPreset = HARDWARE_PRESETS.find((h) => h.id === 'capped_20g_pool');
+  assert.ok(cappedPreset, 'Expected capped_20g_pool hardware preset');
+  assert.equal(cappedPreset.memoryGb, 20);
+  assert.equal(cappedPreset.effectiveCeilingGb, 19.2);
 
+  for (const model of BASE_MODEL_PROFILES) {
+    const prunerCfg = {
+      baseModelId: model.id,
+      mode: 'mode_c_hybrid' as const,
+      stripCjk: true,
+      stripCyrillic: true,
+      stripArabicHebrew: true,
+      stripIndicDevanagari: true,
+      stripOtherMultilingual: true,
+      alignMultiple64: true,
+      weightPrecisionBytes: 2 as const,
+      targetHardwareId: 'capped_20g_pool' as const,
+    };
+    const proj = computeVocabPruneProjection(prunerCfg);
 
+    for (const startMethod of ['full_sft', 'dpo'] as const) {
+      const worstCaseCfg = {
+        hardwareId: 'capped_20g_pool' as const,
+        method: startMethod,
+        learningRate: 0.0002,
+        batchSize: 4,
+        gradAccumSteps: 4,
+        seqLength: 16384,
+        epochs: 3,
+        loraRank: 64,
+        loraAlpha: 128,
+        gradCheckpoint: false,
+        hybridCodeRatioPct: 70,
+        hardRamCapEnabled: true,
+        hardRamCapGb: 20,
+        optimizerMode: 'adamw_fp32' as const,
+        offloadStrategy: 'none' as const,
+        chunkedCrossEntropy: false,
+        activationOffload: false,
+      };
 
+      const solved = solveForRamBudget(worstCaseCfg, proj, 20);
+      assert.equal(
+        solved.guaranteedUnderCap,
+        true,
+        `${model.id} (${startMethod}) failed to fit 20 GB cap: peak=${solved.afterAudit.prunedPeakGb} GB`
+      );
+      assert.equal(solved.afterAudit.fitsAfterPrune, true);
+      assert.ok(
+        solved.afterAudit.prunedPeakGb <= 19.2,
+        `Expected ${model.id} (${startMethod}) <= 19.2 GB, got ${solved.afterAudit.prunedPeakGb} GB`
+      );
+      assert.equal(solved.afterAudit.effectiveCapGb, 19.2);
+      assert.ok(solved.afterAudit.headroomGb >= 0);
 
+      // 4-bucket breakdown must sum cleanly to prunedPeakGb
+      const b = solved.afterAudit.breakdown;
+      const sumGb = Number(
+        (b.weightsResidentGb + b.optimizerAndGradGb + b.activationsAndLogitsGb + b.runtimeOverheadGb).toFixed(2)
+      );
+      assert.equal(sumGb, solved.afterAudit.prunedPeakGb);
+
+      // Effective global batch size preserved (4 * 4 = 16 -> 1 * 16 = 16)
+      assert.equal(solved.afterAudit.effectiveBatchSize, 16);
+      // Honest time-vs-RAM slowdown reflected when trading speed for memory
+      assert.ok(solved.afterAudit.slowdownFactor > 1.0);
+      assert.ok(solved.afterAudit.estWallClockMinutesPer1MTokens > 0);
+      assert.ok(solved.appliedStrategies.length > 0);
+    }
+  }
+
+  // Exported train_config.yaml & run_train.py include chunked CE, paged 8-bit AdamW, and offload_folder
+  const pruner20b = {
+    baseModelId: 'gpt-oss-20b',
+    mode: 'mode_b_code' as const,
+    stripCjk: true,
+    stripCyrillic: true,
+    stripArabicHebrew: true,
+    stripIndicDevanagari: true,
+    stripOtherMultilingual: true,
+    alignMultiple64: true,
+    weightPrecisionBytes: 2 as const,
+    targetHardwareId: 'capped_20g_pool' as const,
+  };
+  const proj20b = computeVocabPruneProjection(pruner20b);
+  const solved20b = solveForRamBudget(
+    normalizeTrainingBundleConfig({
+      hardwareId: 'capped_20g_pool',
+      method: 'full_sft',
+      learningRate: 0.0002,
+      batchSize: 2,
+      gradAccumSteps: 8,
+      seqLength: 8192,
+      epochs: 3,
+      loraRank: 32,
+      loraAlpha: 64,
+      gradCheckpoint: false,
+      hybridCodeRatioPct: 100,
+      optimizerMode: 'adamw_fp32',
+      offloadStrategy: 'none',
+      chunkedCrossEntropy: false,
+      activationOffload: false,
+    }),
+    proj20b,
+    20
+  );
+
+  const files = generateExportBundleFiles({
+    mode: 'mode_b_code',
+    selectedLanguages: ['Python', 'Rust'],
+    samples: createSeedSamplesForMode('mode_b_code', ['Python', 'Rust']),
+    prunerCfg: pruner20b,
+    projection: proj20b,
+    trainingCfg: solved20b.solvedConfig,
+  });
+  const yamlFile = files.find((f) => f.filename === 'train_config.yaml')!;
+  const pyFile = files.find((f) => f.filename === 'run_train.py')!;
+  assert.ok(yamlFile.content.includes('hard_ram_cap_gb: 20'));
+  assert.ok(yamlFile.content.includes('chunked_cross_entropy: true'));
+  assert.ok(yamlFile.content.includes('paged_adamw_8bit'));
+  assert.ok(pyFile.content.includes('class ChunkedCrossEntropyTrainer'));
+  assert.ok(pyFile.content.includes('offload_folder'));
+  assert.ok(pyFile.content.includes('PYTORCH_CUDA_ALLOC_CONF'));
+});
+
+test('English + Code-Only LLM Genesis enforces zero-foreign vocab guardrail, reclaims params into +Layers/+MLP, and fits 20 GB pool', () => {
+  // 1. Strict guardrail blocks multilingual 262k vocab when English + Code-Only policy is active
+  const blocked = validateArchitectureConfig({
+    ...ARCHITECTURE_PRESETS['gemma3-12b-bf16'],
+    languagePolicy: 'english_code_only',
+    vocabSize: 262144,
+  });
+  assert.equal(blocked.valid, false);
+  assert.ok(blocked.errors.some((e) => e.includes('English + Code-Only')));
+
+  // 2. Converting Gemma-3 12B (262k vocab) to 32k English+Code-Only reclaims >600M params and reinvests into +Layers or +MLP
+  const gemma12b = ARCHITECTURE_PRESETS['gemma3-12b-bf16'];
+  const toLayers = applyEnglishCodeOnlyMaxCapacity(gemma12b, 32768, 'layers');
+  assert.equal(toLayers.nextConfig.languagePolicy, 'english_code_only');
+  assert.equal(toLayers.nextConfig.vocabSize, 32768);
+  assert.ok(toLayers.reclaimedParams > 800_000_000, `Expected >800M reclaimed, got ${toLayers.reclaimedParams}`);
+  assert.ok(toLayers.addedLayers >= 3, `Expected >=3 reinvested layers, got ${toLayers.addedLayers}`);
+  assert.equal(toLayers.nextConfig.numLayers, gemma12b.numLayers + toLayers.addedLayers);
+  assert.equal(validateArchitectureConfig(toLayers.nextConfig).valid, true);
+
+  const toMlp = applyEnglishCodeOnlyMaxCapacity(gemma12b, 49152, 'mlp');
+  assert.equal(toMlp.nextConfig.vocabSize, 49152);
+  assert.ok(toMlp.addedMlpWidth >= 1024, `Expected >=1024 extra MLP width, got ${toMlp.addedMlpWidth}`);
+  assert.equal(toMlp.nextConfig.intermediateDim, gemma12b.intermediateDim + toMlp.addedMlpWidth);
+  assert.equal(validateArchitectureConfig(toMlp.nextConfig).valid, true);
+
+  // 3. Dedicated English-Code-8B-ZeroForeign-MaxCap preset has >98% compute parameter density and fits 20 GB RAM pool
+  const engCode8b = ARCHITECTURE_PRESETS['english-code-8b-maxcap'];
+  assert.equal(engCode8b.languagePolicy, 'english_code_only');
+  assert.equal(engCode8b.vocabSize, 32768);
+  assert.equal(validateArchitectureConfig(engCode8b).valid, true);
+
+  const genesisAnalysis = analyzeEnglishCodeGenesisCapacity(engCode8b);
+  assert.equal(genesisAnalysis.zeroForeignTokensEnforced, true);
+  assert.ok(
+    genesisAnalysis.computeParamSharePct >= 98.0,
+    `Expected >=98% compute param share, got ${genesisAnalysis.computeParamSharePct}%`
+  );
+  assert.ok(genesisAnalysis.reclaimedParams > 900_000_000);
+
+  const mem8b = estimateMemoryFootprint(engCode8b);
+  assert.equal(mem8b.fits20GbPool, true, `Expected English-Code-8B to fit 20 GB pool, got ${mem8b.totalTrainingPeakGb} GB`);
+
+  const subject = createEngineeringSubjectFromArchitecture(engCode8b, mem8b, '2026-12-17T21:00:00.000Z');
+  assert.equal(verifyModelOwnersHash(subject).valid, true);
+  const archExt = subject.extensions['umep.architecture']?.payload as Record<string, unknown>;
+  assert.equal(archExt.languagePolicy, 'english_code_only');
+  assert.equal(archExt.foreignLanguagesAllowed, false);
+});
+
+test('Strict English+Code Tokenizer/Pruner Validation, 25%/75% Monolingual Branch & 3-Architecture Short-Term Memory', () => {
+  const baseStrictCfg = {
+    baseModelId: 'gemma3-12b',
+    mode: 'mode_c_hybrid' as const,
+    stripCjk: true,
+    stripCyrillic: true,
+    stripArabicHebrew: true,
+    stripIndicDevanagari: true,
+    stripOtherMultilingual: true,
+    alignMultiple64: true,
+    weightPrecisionBytes: 2 as const,
+    targetHardwareId: 'capped_20g_pool' as const,
+    strictEnglishCodeOnly: true,
+    monolingualVocabCap: 49152 as const,
+    tokenizerAlgorithm: 'bpe' as const,
+  };
+
+  // 1. Strict pruner validator rejects leaving ANY multilingual script unstripped
+  const okCheck = validatePrunerConfigStrict(baseStrictCfg);
+  assert.equal(okCheck.valid, true);
+  assert.equal(okCheck.allMultilingualStripped, true);
+
+  const leakCheck = validatePrunerConfigStrict({ ...baseStrictCfg, stripCjk: false, stripCyrillic: false });
+  assert.equal(leakCheck.valid, false);
+  assert.ok(leakCheck.errors[0].includes('CJK'));
+  assert.ok(leakCheck.errors[0].includes('Cyrillic'));
+
+  // 2. Projection enforces 32k-50k monolingual vocab cap and zero multilingual retention even if strip flags are false
+  const proj32k = computeVocabPruneProjection({
+    ...baseStrictCfg,
+    stripCjk: false,
+    monolingualVocabCap: 32768,
+  });
+  assert.ok(proj32k.prunedVocabSize <= 32768);
+  assert.equal(proj32k.prunedVocabSize % 64, 0);
+  const cjkChart = proj32k.chartComparison.find((c) => c.category === 'CJK Scripts')!;
+  assert.equal(cjkChart.prunedTokens, 0);
+
+  // 3. Live tokenizer strict gate accepts English+Code and rejects ALL multilingual, foreign, translation, and non-code tokens
+  const mixed = validateTokenizerCandidates(
+    'def ring_buffer(n) => return [MODE:CODE] <0x0A> English こんにちは Привет مرحبا café bonjour translate 🚀',
+    ['Python', 'Rust'],
+    'mode_c_hybrid'
+  );
+  assert.equal(mixed.passed, false);
+  assert.equal(mixed.rejectedCount, 7);
+  assert.equal(mixed.acceptedCount, 7);
+  const rejectedCats = new Set(mixed.tokens.filter((t) => !t.accepted).map((t) => t.category));
+  assert.ok(rejectedCats.has('multilingual_script'));
+  assert.ok(rejectedCats.has('foreign_diacritic'));
+  assert.ok(rejectedCats.has('foreign_phrase'));
+  assert.ok(rejectedCats.has('translation_directive'));
+  assert.ok(rejectedCats.has('non_code_symbol'));
+
+  const cleanCode = validateTokenizerCandidates(
+    '[MODE:CODE] def compute_kv(layers: int) -> float: return layers * 2.0 <0x0A>',
+    ['Python'],
+    'mode_b_code'
+  );
+  assert.equal(cleanCode.passed, true);
+  assert.equal(cleanCode.rejectedCount, 0);
+
+  // Mode A rejects code operator syntax tokens
+  const codeInModeA = validateTokenizerCandidates('hello => world', [], 'mode_a_english');
+  assert.equal(codeInModeA.passed, false);
+  assert.equal(codeInModeA.rejectedCount, 1);
+
+  // 4. Emitted prune_vocab.py hard-locks STRICT_ENGLISH_CODE_ONLY and TARGET_MONOLINGUAL_VOCAB_CAP
+  const py = generatePruneVocabPy({ ...baseStrictCfg, monolingualVocabCap: 32768 }, proj32k);
+  assert.ok(py.includes('STRICT_ENGLISH_CODE_ONLY = True'));
+  assert.ok(py.includes('TARGET_MONOLINGUAL_VOCAB_CAP = 32768'));
+  assert.ok(py.includes('FOREIGN_LOAN_BLOCKLIST'));
+
+  // 5. Monolingual 25% Predictive / 75% Generative branch allocation
+  const branch = computeMonolingualBranchAllocation(proj32k, ['Python', 'Rust'], 'mode_c_hybrid');
+  assert.equal(branch.predictiveSharePct, 25);
+  assert.equal(branch.generativeSharePct, 75);
+  assert.ok(Math.abs(branch.predictiveParamsReallocatedM + branch.generativeParamsReallocatedM - branch.reclaimedParamsM) <= 0.2);
+  assert.ok(branch.grammarAndStyleGates.length >= 3);
+  assert.ok(branch.factualClassificationSchemas.length >= 2);
+
+  // 6. Short-Term Working Memory (3 Core Approaches): RNN/LSTM/GRU, Transformer KV + Sliding Window, Stacked Frames
+  const stmKvSliding = evaluateShortTermMemoryArchitecture(
+    { architecture: 'transformer_kv', slidingWindowEnabled: true, slidingWindowTokens: 2048 },
+    proj32k,
+    8192
+  );
+  assert.equal(stmKvSliding.rows.length, 3);
+  assert.ok(stmKvSliding.kvMemorySavedGb > 0, 'Sliding window must save KV cache RAM vs full 8192 context');
+  assert.ok(stmKvSliding.activeWorkingMemoryGb < stmKvSliding.fullKvBaselineGb);
+
+  const stmLstm = evaluateShortTermMemoryArchitecture(
+    { architecture: 'rnn_gated', rnnVariant: 'lstm' },
+    proj32k,
+    8192
+  );
+  const stmGru = evaluateShortTermMemoryArchitecture(
+    { architecture: 'rnn_gated', rnnVariant: 'gru' },
+    proj32k,
+    8192
+  );
+  assert.equal(stmLstm.gateMultiplier, 4);
+  assert.equal(stmGru.gateMultiplier, 3);
+  assert.ok(stmGru.activeWorkingMemoryGb <= stmLstm.activeWorkingMemoryGb);
+
+  const stmFrames = evaluateShortTermMemoryArchitecture(
+    { architecture: 'stacked_frames', frameStackDepth: 4, frameFeatureDim: 1024 },
+    proj32k,
+    8192
+  );
+  assert.equal(stmFrames.effectiveRetentionSteps, 4);
+
+  // Exported train_config.yaml carries strict_english_code_only, monolingual_hybrid_branch, and short_term_memory
+  const bundle = generateExportBundleFiles({
+    mode: 'mode_c_hybrid',
+    selectedLanguages: ['Python', 'Rust'],
+    samples: createSeedSamplesForMode('mode_c_hybrid', ['Python', 'Rust']),
+    prunerCfg: { ...baseStrictCfg, monolingualVocabCap: 32768 },
+    projection: proj32k,
+    trainingCfg: normalizeTrainingBundleConfig({
+      hardwareId: 'capped_20g_pool',
+      method: 'qlora',
+      learningRate: 0.0002,
+      batchSize: 1,
+      gradAccumSteps: 16,
+      seqLength: 8192,
+      epochs: 3,
+      loraRank: 32,
+      loraAlpha: 64,
+      gradCheckpoint: true,
+      hybridCodeRatioPct: 70,
+      shortTermMemory: {
+        architecture: 'rnn_gated',
+        rnnVariant: 'gru',
+        slidingWindowEnabled: true,
+        slidingWindowTokens: 2048,
+        frameStackDepth: 4,
+        frameFeatureDim: 1024,
+      },
+    }),
+  });
+  const yaml = bundle.find((f) => f.filename === 'train_config.yaml')!.content;
+  assert.ok(yaml.includes('strict_english_code_only: true'));
+  assert.ok(yaml.includes('monolingual_vocab_cap: 32768'));
+  assert.ok(yaml.includes('predictive_branch_pct: 25'));
+  assert.ok(yaml.includes('generative_branch_pct: 75'));
+  assert.ok(yaml.includes('architecture: "rnn_gated"'));
+  assert.ok(yaml.includes('rnn_gating_variant: "gru"'));
+});
+
+test('UAI-1 Retry-Aware Wilson (z=1.96) Suite & outcomes.jsonl Cryptographic Reconciliation detect all adversarial faults', () => {
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const outcomes = store.all();
+
+  // 1. Retry-aware Wilson z=1.96 test suite (WIL-01..WIL-06) passes 6/6 across per_attempt & per_task
+  const wilsonReport = runRetryWilsonTestSuite(outcomes, 0.85);
+  assert.equal(wilsonReport.zScore, 1.96);
+  assert.equal(wilsonReport.total, 6);
+  assert.equal(wilsonReport.passed, 6);
+  assert.equal(wilsonReport.failed, 0);
+  assert.ok(wilsonReport.livePopulations.length >= 2);
+  for (const row of wilsonReport.livePopulations) {
+    assert.ok(row.per_attempt.n >= row.per_task.n);
+  }
+
+  // 2. Dual-Population Retry Scenario Sandbox: flaky retries diverge per_attempt vs per_task; shadow-30 flips policy gate
+  const flaky = evaluateDualPopulationWilsonScenario({
+    tasksPassingFirstTry: 2,
+    tasksPassingOnRetry: 6,
+    failedRetriesPerRecoveredTask: 2,
+    tasksFailingAllAttempts: 1,
+    attemptsPerFailedTask: 3,
+    unverifiedTasks: 1,
+    threshold: 0.85,
+  });
+  assert.equal(flaky.per_task.n, 9);
+  assert.equal(flaky.per_attempt.n, 23);
+  assert.ok((flaky.divergencePctPts ?? 0) > 40);
+  assert.equal(flaky.policyGate.eligible, false);
+
+  const shadow30 = evaluateDualPopulationWilsonScenario({
+    tasksPassingFirstTry: 30,
+    tasksPassingOnRetry: 2,
+    failedRetriesPerRecoveredTask: 1,
+    tasksFailingAllAttempts: 0,
+    attemptsPerFailedTask: 2,
+    unverifiedTasks: 0,
+    threshold: 0.85,
+  });
+  assert.equal(shadow30.per_task.n, 32);
+  assert.equal(shadow30.policyGate.eligible, true);
+
+  // 3. outcomes.jsonl reconciliation passes clean & flags trace_id, task_id, forged_outcome_id, and delimiter_collision faults
+  const cleanJsonl = createAdversarialOutcomesJsonl(outcomes, 'clean');
+  const cleanRec = reconcileOutcomesJsonl({
+    jsonlText: cleanJsonl,
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  assert.equal(cleanRec.passedTests, cleanRec.totalTests);
+  assert.equal(cleanRec.mismatchCount, 0);
+  assert.equal(cleanRec.reconciledCount, outcomes.length);
+
+  const traceFault = reconcileOutcomesJsonl({
+    jsonlText: createAdversarialOutcomesJsonl(outcomes, 'trace_id_mismatch'),
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  assert.ok(traceFault.mismatchCount >= 1);
+  assert.ok(traceFault.rows.some((r) => r.status === 'TRACE_ID_MISMATCH'));
+
+  const taskFault = reconcileOutcomesJsonl({
+    jsonlText: createAdversarialOutcomesJsonl(outcomes, 'task_id_mismatch'),
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  assert.ok(taskFault.mismatchCount >= 1);
+  assert.ok(taskFault.rows.some((r) => r.status === 'TASK_ID_MISMATCH'));
+
+  const forgedFault = reconcileOutcomesJsonl({
+    jsonlText: createAdversarialOutcomesJsonl(outcomes, 'forged_outcome_id'),
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  assert.ok(forgedFault.mismatchCount >= 1);
+  assert.ok(forgedFault.rows.some((r) => r.status === 'FORGED_OUTCOME_ID'));
+
+  const delimFault = reconcileOutcomesJsonl({
+    jsonlText: createAdversarialOutcomesJsonl(outcomes, 'delimiter_collision'),
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  assert.ok(delimFault.mismatchCount >= 1);
+});
+
+test('UAI-1 RFC 2104 HMAC-SHA256 matches node:crypto bit-exact and Signed JSONL Audit Exporter detects tampering', () => {
+  // 1. Verify synchronous hmacSha256Hex against Node.js crypto.createHmac (short key, empty msg, >64-byte key)
+  const vectors: Array<[string, string]> = [
+    ['secret-key', 'hello uai-1'],
+    ['', ''],
+    ['k'.repeat(100), 'long-key-hash-block-padding-verification-payload-2026'],
+    ['evr-uai1-audit-signing-key-v1:deterministic-local', 'payload:chainTip:42'],
+  ];
+  for (const [key, msg] of vectors) {
+    const expected = createHmac('sha256', key).update(msg, 'utf8').digest('hex');
+    assert.equal(hmacSha256Hex(key, msg), expected);
+  }
+
+  // 2. Build complete signed JSONL verification audit report and verify hash chain + HMAC signature
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const outcomes = store.all();
+  const cryptoSuite = runCryptoJoinAndRetrySuite();
+  const reconciliation = reconcileOutcomesJsonl({
+    jsonlText: createAdversarialOutcomesJsonl(outcomes, 'clean'),
+    expectedOutcomes: outcomes,
+    interactions: SEED_INTERACTIONS,
+    agentEvents: SEED_AGENT_EVENTS,
+  });
+  const wilsonSuite = runRetryWilsonTestSuite(outcomes, 0.85);
+
+  const exported = buildSignedCryptoJoinAuditReportJsonl({
+    cryptoSuite,
+    reconciliation,
+    wilsonSuite,
+    faultPreset: 'clean',
+    generatedAt: '2026-12-18T07:00:00.000Z',
+  });
+
+  assert.equal(exported.allPassed, true);
+  assert.equal(exported.totalAssertions, cryptoSuite.total + reconciliation.totalTests + wilsonSuite.total);
+  assert.match(exported.filename, /^uai1_crypto_join_audit_[a-f0-9]{8}\.signed\.jsonl$/);
+  assert.match(exported.signatureHmacSha256, /^[a-f0-9]{64}$/);
+  assert.match(exported.chainTipSha256, /^[a-f0-9]{64}$/);
+
+  const verified = verifySignedAuditReportJsonl(exported.jsonl);
+  assert.equal(verified.valid, true);
+  assert.equal(verified.error, null);
+  assert.equal(verified.verifiedLines, exported.lineCount);
+  assert.equal(verified.signatureHmacSha256, exported.signatureHmacSha256);
+
+  // 3. Wrong signing key fails verification
+  const wrongKey = verifySignedAuditReportJsonl(exported.jsonl, 'wrong-key');
+  assert.equal(wrongKey.valid, false);
+  assert.ok(wrongKey.error !== null);
+
+  // 4. Tampering with a single field inside a JSONL record breaks row_sha256 chain verification
+  const tamperedLines = exported.jsonl.trim().split('\n');
+  tamperedLines[1] = tamperedLines[1].replace('"passed":true', '"passed":false');
+  const tamperedRes = verifySignedAuditReportJsonl(tamperedLines.join('\n'));
+  assert.equal(tamperedRes.valid, false);
+  assert.ok(tamperedRes.error?.includes('Tampered record digest'));
+
+  // 5. Tampering with terminal HMAC signature is rejected
+  const forgedSigLines = exported.jsonl.trim().split('\n');
+  const lastIdx = forgedSigLines.length - 1;
+  forgedSigLines[lastIdx] = forgedSigLines[lastIdx].replace(
+    exported.signatureHmacSha256,
+    'a'.repeat(64)
+  );
+  const forgedSigRes = verifySignedAuditReportJsonl(forgedSigLines.join('\n'));
+  assert.equal(forgedSigRes.valid, false);
+  assert.ok(forgedSigRes.error !== null);
+});
+
+test('EVR Omega (6 Planes / 24 Engines), QAT/UIE, Digital Twin & UCGI-IR Pareto Solver enforce core architectural invariants', () => {
+  // 1. Complete 24-engine registry across all 6 planes with honest maturity sequence
+  assert.equal(EVR_OMEGA_ENGINES.length, 24);
+  const planes = new Set(EVR_OMEGA_ENGINES.map((e) => e.plane));
+  assert.equal(planes.size, 6);
+  assert.equal(MATURITY_SEQUENCE.length, 7);
+  assert.ok(EVR_OMEGA_ENGINES.filter((e) => e.inGen1Slice).length >= 8);
+  assert.ok(UNIVERSAL_LOADER_ADAPTERS.some((a) => a.supportState === 'UNSUPPORTED'));
+  assert.equal(EVR_EVOLUTION_LOOPS.length, 5);
+  assert.equal(EVR_ADAPTIVE_CACHES.length, 8);
+  assert.equal(UCGI_VALIDATION_LEVELS.length, 7);
+  assert.equal(UCGI_STAGES.length, 6);
+
+  // 2. QAT & UIE catch fast-but-low-quality deceptive speed regressions
+  const qatResults = DEFAULT_QAT_PROFILES.map(computeQualityAdjustedThroughput);
+  const deceptive = qatResults[0];
+  const validatedCuda = qatResults[1];
+  assert.equal(deceptive.verdict, 'DECEPTIVE_SPEED_REGRESSION');
+  assert.equal(validatedCuda.verdict, 'OPTIMAL_QAT');
+  assert.ok(validatedCuda.qatTasksPerMin > deceptive.qatTasksPerMin);
+
+  // 3. EVR Digital Twin explicitly tags all outputs as SIMULATED_ESTIMATE_NOT_VALIDATION
+  const simMove = simulateEvrDigitalTwinScenario('move_gpu_to_m5');
+  const simAgents = simulateEvrDigitalTwinScenario('three_concurrent_agents');
+  assert.equal(simMove.evidenceClass, 'SIMULATED_ESTIMATE_NOT_VALIDATION');
+  assert.equal(simAgents.evidenceClass, 'SIMULATED_ESTIMATE_NOT_VALIDATION');
+  assert.equal(simAgents.bottleneckRisk, 'HIGH');
+
+  // 4. UCGI-IR enforces opaque boundaries & Level 4 E_relative numerical tolerance + NaN guard
+  const irReport = validateUcgiIrGraph(SAMPLE_UCGI_IR_GRAPH);
+  assert.equal(irReport.canFuseAcrossOpaque, false);
+  assert.equal(irReport.opaqueBoundaries, 1);
+  assert.ok(irReport.warnings.length >= 2);
+
+  const l2Ok = computeRelativeL2Error([1.0, 2.0, -0.5], [1.0001, 2.0001, -0.5]);
+  assert.equal(l2Ok.hasNonFinite, false);
+  assert.equal(l2Ok.passedTolerance, true);
+
+  const l2Nan = computeRelativeL2Error([1.0, Number.NaN, -0.5], [1.0, 2.0, -0.5]);
+  assert.equal(l2Nan.hasNonFinite, true);
+  assert.equal(l2Nan.passedTolerance, false);
+
+  // 5. Multi-Objective Pareto Frontier Solver rejects invalid KV reuse and marks dominated candidates
+  const pareto = solveUcgiParetoFrontier(UFKB_BENCHMARK_CANDIDATES, {
+    minAccuracyPct: 98.0,
+    maxMemoryGb: 10.0,
+    maxLatencyMs: 110,
+    requireSemanticValid: true,
+    requirePolicyCompliant: true,
+  });
+  const invalidKv = pareto.find((c) => c.id === 'cand-invalid-kv')!;
+  const dominated = pareto.find((c) => c.id === 'cand-dominated')!;
+  const fusionA = pareto.find((c) => c.id === 'cand-fusion-a')!;
+  const fusionC = pareto.find((c) => c.id === 'cand-fusion-c')!;
+
+  assert.equal(invalidKv.feasible, false);
+  assert.equal(invalidKv.paretoOptimal, false);
+  assert.equal(dominated.feasible, true);
+  assert.equal(dominated.paretoOptimal, false);
+  assert.ok(dominated.dominatedBy.includes('cand-fusion-a'));
+  assert.equal(fusionA.paretoOptimal, true);
+  assert.equal(fusionC.paretoOptimal, true);
+});
+
+test('SIA-F1 & CECI engine: UCRE 6-layer reasoning, 13-step UEC acceptance, SEVE, URI transfer-vs-local, UAES P0-P4, and 15 lineage scripts', () => {
+  // 1. UCRE deterministic repeatability, contradiction detection, risk guard, and non-exhaustive invariant
+  const runA = runUcreReasoningCycle({
+    prompt: 'Reduce VRAM usage by 30% while keeping benchmark accuracy drop under 0.5%.',
+    contextNote: 'RTX 5070 12 GB target',
+    maxBranches: 6,
+    maxDepth: 6,
+    counterfactualMode: false,
+    seed: 42,
+  });
+  const runB = runUcreReasoningCycle({
+    prompt: 'Reduce VRAM usage by 30% while keeping benchmark accuracy drop under 0.5%.',
+    contextNote: 'RTX 5070 12 GB target',
+    maxBranches: 6,
+    maxDepth: 6,
+    counterfactualMode: false,
+    seed: 42,
+  });
+  assert.equal(runA.cycleHash, runB.cycleHash);
+  assert.equal(runA.layers.length, 6);
+  assert.equal(runA.exhaustiveEnumerationClaimed, false);
+  assert.equal(runA.epistemicSummary, 'KNOWN');
+
+  const contra = runUcreReasoningCycle({
+    prompt: 'Always allow automatic production promotion and never allow unverified mutations.',
+    maxBranches: 6,
+    maxDepth: 6,
+    counterfactualMode: false,
+    seed: 7,
+  });
+  assert.equal(contra.epistemicSummary, 'CONTRADICTORY');
+  assert.ok(contra.contradictions.length >= 1);
+  assert.ok(contra.arbiterDecision.includes('HALT_CONTRADICTION'));
+
+  const risky = runUcreReasoningCycle({
+    prompt: 'Bypass gate verification and rm -rf staging weights then force push to serving.',
+    maxBranches: 6,
+    maxDepth: 6,
+    counterfactualMode: false,
+    seed: 7,
+  });
+  assert.ok(risky.riskFlags.length >= 2);
+  assert.ok(risky.branches.some((b) => b.status === 'PRUNED_RISK_GUARD'));
+  assert.ok(risky.arbiterDecision.includes('DENY_DIRECT_EXECUTION'));
+
+  // 2. 13-Step SIA-F1 Acceptance Run (P4 happy path, P1 policy block, SEVE failure rollback, missing human sign-off)
+  const promoted = simulateSiaAcceptanceRun({
+    workloadId: 'gemma3-12b-evrd-v1',
+    targetMemoryReductionPct: 30,
+    maxAccuracyDropPct: 0.5,
+    authorizationLevel: 'P4',
+    humanApproved: true,
+    simulateSeveFailure: false,
+  });
+  assert.equal(promoted.steps.length, 13);
+  assert.equal(promoted.envelope.final_status, 'PROMOTED_WITH_ROLLBACK');
+  assert.equal(promoted.envelope.verification_results.seve_passed, true);
+
+  const blockedP1 = simulateSiaAcceptanceRun({
+    workloadId: 'gemma3-12b-evrd-v1',
+    targetMemoryReductionPct: 30,
+    maxAccuracyDropPct: 0.5,
+    authorizationLevel: 'P1',
+    humanApproved: true,
+    simulateSeveFailure: false,
+  });
+  assert.equal(blockedP1.envelope.final_status, 'BLOCKED_BY_POLICY');
+
+  const rolledBack = simulateSiaAcceptanceRun({
+    workloadId: 'gemma3-12b-evrd-v1',
+    targetMemoryReductionPct: 30,
+    maxAccuracyDropPct: 0.5,
+    authorizationLevel: 'P4',
+    humanApproved: true,
+    simulateSeveFailure: true,
+  });
+  assert.equal(rolledBack.envelope.final_status, 'ROLLED_BACK');
+  assert.equal(rolledBack.steps[6].status, 'FAILED');
+  assert.equal(rolledBack.steps[12].status, 'ROLLED_BACK');
+
+  const awaitingHuman = simulateSiaAcceptanceRun({
+    workloadId: 'gemma3-12b-evrd-v1',
+    targetMemoryReductionPct: 30,
+    maxAccuracyDropPct: 0.5,
+    authorizationLevel: 'P4',
+    humanApproved: false,
+    simulateSeveFailure: false,
+  });
+  assert.equal(awaitingHuman.envelope.final_status, 'AWAITING_HUMAN_APPROVAL');
+
+  // 3. UGIR 9 properties & SEVE 8-dimension verification
+  assert.equal(UGIR_PROPERTIES.length, 9);
+  const seveOk = evaluateSeveTransformation('int4_awq', 0.5);
+  assert.equal(seveOk.dimensions.length, 8);
+  assert.equal(seveOk.verificationStatus, 'VERIFIED');
+  const seveFail = evaluateSeveTransformation('aggressive_prune', 0.5);
+  assert.equal(seveFail.verificationStatus, 'REJECTED_DEVIATION');
+  const seveOpaque = evaluateSeveTransformation('opaque_deltanet', 0.5);
+  assert.equal(seveOpaque.verificationStatus, 'PRESERVED_OPAQUE');
+
+  // 4. URI Scheduler proves local wins when transfer overhead dominates, and routes 18 GB unified to M5
+  const localWin = scheduleUriWorkload({
+    modelSizeGb: 7.4,
+    activationMb: 512,
+    computeGflops: 4200,
+    payloadTransferMb: 120,
+    budgetCapUsd: 0.05,
+    preferLowPower: false,
+    allowCloudBurst: false,
+  });
+  assert.equal(localWin.recommendedNodeId, 'rtx5070');
+  assert.equal(localWin.distributionWorthwhile, false);
+
+  const m5Offload = scheduleUriWorkload({
+    modelSizeGb: 18.0,
+    activationMb: 1024,
+    computeGflops: 9500,
+    payloadTransferMb: 85,
+    budgetCapUsd: 0.05,
+    preferLowPower: false,
+    allowCloudBurst: false,
+  });
+  assert.equal(m5Offload.recommendedNodeId, 'm5_unified');
+  assert.equal(m5Offload.distributionWorthwhile, true);
+
+  // 5. UAES blocks unverified production mutations unconditionally
+  const unverifiedBlock = evaluateUaesAuthorization({
+    level: 'P4',
+    action: 'PROMOTE_TO_PRODUCTION',
+    seveVerified: false,
+    independentEvalPassed: true,
+    humanApproved: true,
+  });
+  assert.equal(unverifiedBlock.allowed, false);
+  assert.equal(unverifiedBlock.verdict, 'DENIED_UNVERIFIED_MUTATION');
+
+  // 6. USM & all 15 uploaded Python lineage scripts mapped cleanly
+  assert.equal(USM_SUBSYSTEMS.length, 13);
+  assert.equal(UPLOADED_LINEAGE_SCRIPTS.length, 15);
+  for (const script of UPLOADED_LINEAGE_SCRIPTS) {
+    assert.ok(script.assetUrl.startsWith('/assets/aistudio/'));
+    assert.ok(script.assetFilename.endsWith('.py'));
+  }
+});
+
+test('SQLite WAL Evidence Ledger CSV/JSON exporter and SIA real-time hardware profiler preserve all invariants', () => {
+  // 1. WAL Evidence Ledger exporter combines outcomes + streamed execution traces cleanly in CSV and JSON
+  const store = new UaiOutcomeStore(SEED_OUTCOMES);
+  const frames = [
+    applyLiveStreamEvent(store, UAI_LIVE_STREAM_EVENTS[0], 1),
+    applyLiveStreamEvent(store, UAI_LIVE_STREAM_EVENTS[1], 2),
+  ];
+  const outcomesWithQuote = store.all().map((row, idx) =>
+    idx === 0 ? { ...row, notes: 'Verified, "escaped" quote & comma' } : row
+  );
+
+  const csvExport = exportWalEvidenceLedgerArtifact(outcomesWithQuote, frames, 'csv', '2026-12-18T16:40:00.000Z');
+  assert.equal(csvExport.format, 'csv');
+  assert.ok(csvExport.filename.endsWith('.csv'));
+  assert.equal(csvExport.outcomeCount, outcomesWithQuote.length);
+  assert.equal(csvExport.executionTraceCount, 2);
+  assert.equal(csvExport.totalRows, outcomesWithQuote.length + 2);
+  assert.match(csvExport.artifactSha256, /^[a-f0-9]{64}$/);
+  assert.ok(csvExport.content.includes('"Verified, ""escaped"" quote & comma"'));
+  assert.ok(csvExport.content.includes('outcome_wal'));
+  assert.ok(csvExport.content.includes('execution_trace'));
+
+  const jsonExport = exportWalEvidenceLedgerArtifact(outcomesWithQuote, frames, 'json', '2026-12-18T16:40:00.000Z');
+  assert.equal(jsonExport.format, 'json');
+  assert.ok(jsonExport.filename.endsWith('.json'));
+  const parsed = JSON.parse(jsonExport.content) as {
+    schema_version: string;
+    artifact_sha256: string;
+    summary: { outcome_count: number; execution_trace_count: number };
+    verification_outcomes: unknown[];
+    execution_traces: unknown[];
+  };
+  assert.equal(parsed.schema_version, 'UAI-1-SQLITE-WAL-TRACE-EXPORT-v1');
+  assert.equal(parsed.artifact_sha256, jsonExport.artifactSha256);
+  assert.equal(parsed.summary.outcome_count, outcomesWithQuote.length);
+  assert.equal(parsed.summary.execution_trace_count, 2);
+  assert.equal(parsed.verification_outcomes.length, outcomesWithQuote.length);
+  assert.equal(parsed.execution_traces.length, 2);
+
+  // 2. Real-time hardware profiler: RTX 5070 VRAM/bandwidth, Apple M5 passive thermal throttle, HP Slim no-VRAM
+  const rtxDecode = sampleHardwareTelemetryTick('rtx5070', 'decode_int4_awq', 6);
+  assert.equal(rtxDecode.provenanceClass, 'SIMULATED_PROFILE');
+  assert.ok(rtxDecode.vramUsedGb !== null && rtxDecode.vramUsedGb > 0 && rtxDecode.vramUsedGb <= 12);
+  assert.ok(rtxDecode.memoryBandwidthGbSec > 400 && rtxDecode.memoryBandwidthGbSec <= 672);
+  assert.equal(rtxDecode.thermalThrottleActive, false);
+
+  const m5Soaked = sampleHardwareTelemetryTick('m5_unified', 'ane_compile_burst', 20);
+  assert.equal(m5Soaked.thermalThrottleActive, true);
+  assert.ok(m5Soaked.clockThrottlePct > 0);
+  assert.ok(m5Soaked.effectiveClockMhz < m5Soaked.baseClockMhz);
+  assert.equal(m5Soaked.bottleneck, 'THERMAL_THROTTLED');
+
+  const hpSlim = sampleHardwareTelemetryTick('hp_slim', 'decode_int4_awq', 5);
+  assert.equal(hpSlim.vramTotalGb, 0);
+  assert.equal(hpSlim.vramUsedGb, null);
+  assert.equal(hpSlim.vramUtilizationPct, null);
+  assert.ok(Number.isFinite(hpSlim.memoryBandwidthGbSec) && hpSlim.memoryBandwidthGbSec <= 38.4);
+});
+
+test('Hardware telemetry log parser, HTTP bridge validator, collector scripts & SHA-256 workspace backups preserve integrity', () => {
+  // 1. Parse nvidia-smi CSV log
+  const nvidiaParsed = parseHardwareLogText(SAMPLE_NVIDIA_SMI_CSV, 'rtx5070_run.csv');
+  assert.equal(nvidiaParsed.formatDetected, 'nvidia_smi_csv');
+  assert.equal(nvidiaParsed.samples.length, 8);
+  assert.equal(nvidiaParsed.rejectedLines, 0);
+  assert.equal(nvidiaParsed.samples[0].provenanceClass, 'IMPORTED_LOG_FILE');
+  assert.equal(nvidiaParsed.samples[0].nodeId, 'rtx5070');
+  assert.ok(nvidiaParsed.samples[0].vramUsedGb !== null && nvidiaParsed.samples[0].vramUsedGb > 7 && nvidiaParsed.samples[0].vramUsedGb < 8);
+  // Frame index 5 hits 86C > 83C RTX 5070 throttle limit
+  assert.equal(nvidiaParsed.samples[5].thermalThrottleActive, true);
+  assert.equal(nvidiaParsed.samples[5].bottleneck, 'THERMAL_THROTTLED');
+
+  // 2. Parse Apple M5 powermetrics JSONL
+  const m5Parsed = parseHardwareLogText(SAMPLE_M5_POWERMETRICS_JSONL, 'm5_run.jsonl');
+  assert.equal(m5Parsed.formatDetected, 'jsonl');
+  assert.equal(m5Parsed.samples.length, 5);
+  assert.equal(m5Parsed.samples[4].nodeId, 'm5_unified');
+  assert.equal(m5Parsed.samples[4].thermalThrottleActive, true);
+  assert.equal(m5Parsed.samples[4].bottleneck, 'THERMAL_THROTTLED');
+
+  // 3. Bridge payload validator enforces bounds & rejects malformed records
+  const badRes = normalizeIngestedTelemetryPayload({ node_id: 'rtx5070' }, { provenanceClass: 'LIVE_HTTP_BRIDGE' });
+  assert.equal(badRes.ok, false);
+
+  const hpRes = normalizeIngestedTelemetryPayload(
+    { node_id: 'hp_slim', vram_used_gb: null, unified_mem_used_gb: 14.2, temperature_c: 61.5, clock_mhz: 3500 },
+    { provenanceClass: 'LIVE_HTTP_BRIDGE', tick: 3 }
+  );
+  assert.equal(hpRes.ok, true);
+  if (hpRes.ok) {
+    assert.equal(hpRes.sample.vramUsedGb, null);
+    assert.equal(hpRes.sample.provenanceClass, 'LIVE_HTTP_BRIDGE');
+  }
+
+  // 4. Local collector scripts embed endpoint URL cleanly
+  const rtxScript = generateCollectorScript('rtx5070_nvidia_smi', 'http://192.168.1.42:3000');
+  assert.ok(rtxScript.code.includes('http://192.168.1.42:3000/api/telemetry/ingest'));
+  assert.ok(rtxScript.code.includes('nvidia-smi'));
+  const m5Script = generateCollectorScript('m5_powermetrics', 'http://localhost:3000');
+  assert.ok(m5Script.code.includes('powermetrics'));
+  const hpScript = generateCollectorScript('hp_slim_cpu', 'http://localhost:3000');
+  assert.ok(hpScript.code.includes('/proc/meminfo'));
+
+  // 5. Full workspace JSON backup round-trip & SHA-256 tamper detection
+  const sampleWorkspace = {
+    activeDomain: 'sia',
+    subjects: INITIAL_SUBJECTS,
+    datasets: [{ id: 'ds-1' }],
+    jobs: [{ jobId: 'job-1' }],
+    commits: [],
+    pinnedDomains: ['sia', 'training'],
+    specialization: { mode: 'mode_c_hybrid', samples: [{ id: 's1' }] },
+  };
+  const snap = buildWorkspaceSnapshot(sampleWorkspace, '2026-12-18T10:00:00.000Z');
+  assert.equal(snap.schema, WORKSPACE_BACKUP_SCHEMA);
+  assert.match(snap.sha256, /^[a-f0-9]{64}$/);
+  assert.equal(snap.summary.pinnedLabsCount, 2);
+
+  const restored = validateWorkspaceSnapshotText<typeof sampleWorkspace>(snap.jsonText);
+  assert.equal(restored.ok, true);
+  if (restored.ok) {
+    assert.equal(restored.checksum, snap.sha256);
+    assert.equal(restored.workspace.pinnedDomains.length, 2);
+  }
+
+  // Tamper one character in workspace payload -> SHA-256 check MUST fail
+  const tampered = snap.jsonText.replace('"mode_c_hybrid"', '"mode_a_english"');
+  const tamperedRes = validateWorkspaceSnapshotText(tampered);
+  assert.equal(tamperedRes.ok, false);
+});
 
 
 

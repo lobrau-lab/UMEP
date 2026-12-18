@@ -13,6 +13,11 @@ import {
   type SupportedCodeLanguage,
   type SyntheticDatasetSample,
 } from './src/engine/specialization.ts';
+import type { HardwareProfilerNodeId, HardwareProfilerSample } from './src/engine/sia.ts';
+import {
+  normalizeIngestedTelemetryPayload,
+  resolveNodeId,
+} from './src/engine/telemetryBridge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -162,7 +167,152 @@ async function createApp() {
       service: 'umep-specialization-api',
       geminiReady: isGeminiConfigured(),
       model: 'gemini-4-hydrogen',
+      telemetryBridgeReady: true,
     });
+  });
+
+  // Live Local HTTP Hardware Telemetry Bridge (bounded per-node ring buffers)
+  const MAX_BRIDGE_SAMPLES_PER_NODE = 240;
+  const telemetryRingBuffers: Record<HardwareProfilerNodeId, HardwareProfilerSample[]> = {
+    rtx5070: [],
+    m5_unified: [],
+    hp_slim: [],
+  };
+  const telemetryTickCounters: Record<HardwareProfilerNodeId, number> = {
+    rtx5070: 0,
+    m5_unified: 0,
+    hp_slim: 0,
+  };
+  let telemetryLastIngestAt: string | null = null;
+  let telemetryTotalIngested = 0;
+
+  app.post('/api/telemetry/ingest', (req: Request, res: Response) => {
+    const body = req.body;
+    const rawItems: unknown[] = Array.isArray(body)
+      ? body
+      : body && typeof body === 'object' && Array.isArray((body as { samples?: unknown }).samples)
+      ? ((body as { samples: unknown[] }).samples)
+      : [body];
+
+    if (rawItems.length === 0 || rawItems.length > 64) {
+      res.status(400).json({
+        error: 'Provide between 1 and 64 hardware telemetry records per request.',
+        code: 'INVALID_TELEMETRY_BATCH',
+      });
+      return;
+    }
+
+    const acceptedSamples: HardwareProfilerSample[] = [];
+    const errors: string[] = [];
+
+    for (const item of rawItems) {
+      const candidateNode =
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? resolveNodeId(
+              (item as Record<string, unknown>).nodeId ?? (item as Record<string, unknown>).node_id,
+              'rtx5070'
+            )
+          : 'rtx5070';
+      const nextTick = telemetryTickCounters[candidateNode] + 1;
+      const result = normalizeIngestedTelemetryPayload(item, {
+        tick: nextTick,
+        provenanceClass: 'LIVE_HTTP_BRIDGE',
+        fallbackNodeId: candidateNode,
+        defaultSourceLabel: 'http-bridge',
+      });
+      if (result.ok) {
+        const node = result.sample.nodeId;
+        telemetryTickCounters[node] = nextTick;
+        telemetryRingBuffers[node].push(result.sample);
+        if (telemetryRingBuffers[node].length > MAX_BRIDGE_SAMPLES_PER_NODE) {
+          telemetryRingBuffers[node].splice(
+            0,
+            telemetryRingBuffers[node].length - MAX_BRIDGE_SAMPLES_PER_NODE
+          );
+        }
+        acceptedSamples.push(result.sample);
+        telemetryTotalIngested++;
+      } else {
+        errors.push(result.error);
+      }
+    }
+
+    if (acceptedSamples.length === 0) {
+      res.status(400).json({
+        error: errors[0] || 'No valid telemetry records found in payload.',
+        code: 'TELEMETRY_VALIDATION_FAILED',
+      });
+      return;
+    }
+
+    telemetryLastIngestAt = new Date().toISOString();
+    const lastSample = acceptedSamples[acceptedSamples.length - 1];
+    res.status(201).json({
+      accepted: acceptedSamples.length,
+      rejected: errors.length,
+      lastIngestAt: telemetryLastIngestAt,
+      totalIngested: telemetryTotalIngested,
+      latest: lastSample,
+    });
+  });
+
+  app.get('/api/telemetry/latest', (req: Request, res: Response) => {
+    const rawNode = typeof req.query.nodeId === 'string' ? req.query.nodeId : '';
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(MAX_BRIDGE_SAMPLES_PER_NODE, Math.floor(rawLimit)))
+      : 48;
+
+    const countsByNode: Record<HardwareProfilerNodeId, number> = {
+      rtx5070: telemetryRingBuffers.rtx5070.length,
+      m5_unified: telemetryRingBuffers.m5_unified.length,
+      hp_slim: telemetryRingBuffers.hp_slim.length,
+    };
+
+    if (rawNode) {
+      const node = resolveNodeId(rawNode, 'rtx5070');
+      const samples = telemetryRingBuffers[node].slice(-limit);
+      res.json({
+        bridgeActive: true,
+        nodeId: node,
+        lastIngestAt: telemetryLastIngestAt,
+        totalIngested: telemetryTotalIngested,
+        countsByNode,
+        samples,
+      });
+      return;
+    }
+
+    const merged = [
+      ...telemetryRingBuffers.rtx5070,
+      ...telemetryRingBuffers.m5_unified,
+      ...telemetryRingBuffers.hp_slim,
+    ].slice(-limit);
+
+    res.json({
+      bridgeActive: true,
+      lastIngestAt: telemetryLastIngestAt,
+      totalIngested: telemetryTotalIngested,
+      countsByNode,
+      samples: merged,
+    });
+  });
+
+  app.delete('/api/telemetry/clear', (req: Request, res: Response) => {
+    const rawNode = typeof req.query.nodeId === 'string' ? req.query.nodeId : '';
+    if (rawNode) {
+      const node = resolveNodeId(rawNode, 'rtx5070');
+      telemetryRingBuffers[node] = [];
+      telemetryTickCounters[node] = 0;
+    } else {
+      telemetryRingBuffers.rtx5070 = [];
+      telemetryRingBuffers.m5_unified = [];
+      telemetryRingBuffers.hp_slim = [];
+      telemetryTickCounters.rtx5070 = 0;
+      telemetryTickCounters.m5_unified = 0;
+      telemetryTickCounters.hp_slim = 0;
+    }
+    res.json({ cleared: true });
   });
 
   app.post('/api/specialization/synthesize', async (req: Request, res: Response) => {
