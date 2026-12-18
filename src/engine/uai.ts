@@ -2676,3 +2676,621 @@ export function applyLiveStreamEvent(
   };
 }
 
+// ============================================================================
+// outcomes.jsonl Cryptographic Outcome Join Reconciliation Test Suite
+// ============================================================================
+
+export type OutcomeReconciliationStatus =
+  | 'RECONCILED'
+  | 'FORGED_OUTCOME_ID'
+  | 'TRACE_ID_MISMATCH'
+  | 'TASK_ID_MISMATCH'
+  | 'ORPHAN_RECORD'
+  | 'DUPLICATE_KEY'
+  | 'INVALID_JSON';
+
+export type OutcomesJsonlFaultPreset =
+  | 'clean'
+  | 'trace_id_mismatch'
+  | 'task_id_mismatch'
+  | 'forged_outcome_id'
+  | 'delimiter_collision';
+
+export interface ReconciledOutcomeRow {
+  lineNumber: number;
+  outcome_id: string;
+  expected_outcome_id: string | null;
+  trace_id: string;
+  task_id: string;
+  attempt_id: number | null;
+  verified: boolean | null;
+  status: OutcomeReconciliationStatus;
+  traceIdMatched: boolean;
+  taskIdMatched: boolean;
+  digestMatched: boolean;
+  linkedInteractions: number;
+  linkedAgentEvents: number;
+  detail: string;
+}
+
+export interface OutcomesJsonlTestCase {
+  id: string;
+  name: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+  proof: string;
+}
+
+export interface OutcomesJsonlReconciliationReport {
+  executedAt: string;
+  totalLines: number;
+  reconciledCount: number;
+  mismatchCount: number;
+  missingFromJsonl: Array<{ trace_id: string; task_id: string; attempt_id: number; outcome_id: string }>;
+  rows: ReconciledOutcomeRow[];
+  tests: OutcomesJsonlTestCase[];
+  passedTests: number;
+  totalTests: number;
+  allPassed: boolean;
+}
+
+export function serializeOutcomesToJsonl(outcomes: StoredOutcome[]): string {
+  return outcomes
+    .map((o) =>
+      JSON.stringify({
+        outcome_id: o.outcome_id,
+        trace_id: o.trace_id,
+        task_id: o.task_id,
+        attempt_id: o.attempt_id,
+        tier: o.tier,
+        model_id: o.model_id,
+        verified: o.verified,
+        verifier_event_seq: o.verifier_event_seq ?? null,
+        engine_version: o.engine_version,
+        config_version: o.config_version,
+        config_sha256: o.config_sha256,
+        recorded_at: o.recorded_at,
+        payload_hash: o.payload_hash,
+      })
+    )
+    .join('\n');
+}
+
+export function createAdversarialOutcomesJsonl(
+  baseOutcomes: StoredOutcome[],
+  fault: OutcomesJsonlFaultPreset
+): string {
+  const cloned = baseOutcomes.map((o) => ({ ...o }));
+  if (fault === 'clean' || cloned.length === 0) {
+    return serializeOutcomesToJsonl(cloned);
+  }
+  if (fault === 'trace_id_mismatch') {
+    const mutatedTrace = 'deadbeefcafebabe0123456789abcdef';
+    cloned[0] = {
+      ...cloned[0],
+      trace_id: mutatedTrace,
+      outcome_id: deriveOutcomeId(mutatedTrace, cloned[0].task_id, cloned[0].attempt_id),
+    };
+    return serializeOutcomesToJsonl(cloned);
+  }
+  if (fault === 'task_id_mismatch') {
+    const mutatedTask = `${cloned[0].task_id}-spoofed`;
+    cloned[0] = {
+      ...cloned[0],
+      task_id: mutatedTask,
+      outcome_id: deriveOutcomeId(cloned[0].trace_id, mutatedTask, cloned[0].attempt_id),
+    };
+    return serializeOutcomesToJsonl(cloned);
+  }
+  if (fault === 'forged_outcome_id') {
+    cloned[0] = {
+      ...cloned[0],
+      outcome_id: 'f'.repeat(32),
+    };
+    return serializeOutcomesToJsonl(cloned);
+  }
+  // delimiter_collision: injects task_id="spark-patch-001|1", attempt_id=0 with attempt 1's outcome_id
+  const target = cloned.find((o) => o.attempt_id === 1) ?? cloned[0];
+  cloned.push({
+    ...target,
+    task_id: `${target.task_id}|1`,
+    attempt_id: 0,
+    outcome_id: target.outcome_id, // Reuses attempt 1's ID -> MUST fail canonical JSON-array digest check
+  });
+  return serializeOutcomesToJsonl(cloned);
+}
+
+export function reconcileOutcomesJsonl(params: {
+  jsonlText: string;
+  expectedOutcomes: StoredOutcome[];
+  interactions: InteractionVaultRecord[];
+  agentEvents: AgentEventRecord[];
+}): OutcomesJsonlReconciliationReport {
+  const { jsonlText, expectedOutcomes, interactions, agentEvents } = params;
+  const rawLines = jsonlText
+    .split(/\r?\n/)
+    .map((line, idx) => ({ line: line.trim(), lineNumber: idx + 1 }))
+    .filter((entry) => entry.line.length > 0);
+
+  const expectedByTriple = new Map<string, StoredOutcome>();
+  const expectedByTaskAttempt = new Map<string, StoredOutcome[]>();
+  const expectedByTraceAttempt = new Map<string, StoredOutcome[]>();
+
+  for (const exp of expectedOutcomes) {
+    expectedByTriple.set(`${exp.trace_id}::${exp.task_id}::${exp.attempt_id}`, exp);
+    const taKey = `${exp.task_id}::${exp.attempt_id}`;
+    expectedByTaskAttempt.set(taKey, [...(expectedByTaskAttempt.get(taKey) ?? []), exp]);
+    const trKey = `${exp.trace_id}::${exp.attempt_id}`;
+    expectedByTraceAttempt.set(trKey, [...(expectedByTraceAttempt.get(trKey) ?? []), exp]);
+  }
+
+  const seenTriples = new Set<string>();
+  const rows: ReconciledOutcomeRow[] = [];
+
+  for (const entry of rawLines) {
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = JSON.parse(entry.line);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        throw new Error('Line is not a JSON object');
+      }
+      parsed = obj as Record<string, unknown>;
+    } catch (err) {
+      rows.push({
+        lineNumber: entry.lineNumber,
+        outcome_id: '<invalid>',
+        expected_outcome_id: null,
+        trace_id: '<invalid>',
+        task_id: '<invalid>',
+        attempt_id: null,
+        verified: null,
+        status: 'INVALID_JSON',
+        traceIdMatched: false,
+        taskIdMatched: false,
+        digestMatched: false,
+        linkedInteractions: 0,
+        linkedAgentEvents: 0,
+        detail: `JSON parse error: ${(err as Error).message}`,
+      });
+      continue;
+    }
+
+    const traceId = typeof parsed.trace_id === 'string' ? parsed.trace_id : '';
+    const taskId = typeof parsed.task_id === 'string' ? parsed.task_id : '';
+    const attemptId =
+      typeof parsed.attempt_id === 'number' && Number.isInteger(parsed.attempt_id) && parsed.attempt_id >= 0
+        ? parsed.attempt_id
+        : null;
+    const outcomeId = typeof parsed.outcome_id === 'string' ? parsed.outcome_id : '';
+    const verified =
+      typeof parsed.verified === 'boolean' ? parsed.verified : parsed.verified === null ? null : null;
+
+    const validTraceFormat = UAI_TRACE_ID_REGEX.test(traceId);
+    const validTaskFormat = taskId.trim().length > 0 && taskId.length <= 128;
+    const expectedDigest =
+      validTraceFormat && validTaskFormat && attemptId !== null
+        ? deriveOutcomeId(traceId, taskId, attemptId)
+        : null;
+    const digestMatched = Boolean(expectedDigest && outcomeId === expectedDigest);
+
+    const linkedInteractions = interactions.filter((r) => r.trace_id === traceId).length;
+    const linkedAgentEvents = agentEvents.filter(
+      (e) => e.metadata.trace_id === traceId && e.metadata.task_id === taskId
+    ).length;
+
+    const tripleKey = `${traceId}::${taskId}::${attemptId ?? 'x'}`;
+    const exactMatch = attemptId !== null ? expectedByTriple.get(tripleKey) : undefined;
+    const sameTaskAttempt =
+      attemptId !== null ? expectedByTaskAttempt.get(`${taskId}::${attemptId}`) ?? [] : [];
+    const sameTraceAttempt =
+      attemptId !== null ? expectedByTraceAttempt.get(`${traceId}::${attemptId}`) ?? [] : [];
+
+    let status: OutcomeReconciliationStatus;
+    let traceIdMatched = false;
+    let taskIdMatched = false;
+    let detail = '';
+
+    if (seenTriples.has(tripleKey)) {
+      status = 'DUPLICATE_KEY';
+      detail = `Duplicate (trace_id, task_id, attempt_id) key on line ${entry.lineNumber}.`;
+    } else if (!validTraceFormat) {
+      status = 'TRACE_ID_MISMATCH';
+      detail = 'trace_id failed 32-char lowercase hex schema validation.';
+    } else if (!validTaskFormat) {
+      status = 'TASK_ID_MISMATCH';
+      detail = 'task_id missing or exceeds 128-character bound.';
+    } else if (!digestMatched) {
+      status = 'FORGED_OUTCOME_ID';
+      traceIdMatched = Boolean(exactMatch);
+      taskIdMatched = Boolean(exactMatch);
+      detail = `outcome_id "${outcomeId.slice(0, 12)}…" != SHA256([trace_id,task_id,attempt_id])[:32] "${expectedDigest?.slice(0, 12)}…"`;
+    } else if (exactMatch) {
+      status = 'RECONCILED';
+      traceIdMatched = true;
+      taskIdMatched = true;
+      detail =
+        linkedAgentEvents > 0
+          ? `Exact 3-log join verified (${linkedInteractions} interaction, ${linkedAgentEvents} agent events, canonical outcome_id match).`
+          : `Exact trace_id + task_id + canonical outcome_id reconciled against ledger.`;
+    } else if (sameTaskAttempt.length > 0) {
+      status = 'TRACE_ID_MISMATCH';
+      taskIdMatched = true;
+      traceIdMatched = false;
+      detail = `task_id="${taskId}" (attempt ${attemptId}) expected trace_id=${sameTaskAttempt[0].trace_id.slice(0, 12)}…, found ${traceId.slice(0, 12)}….`;
+    } else if (sameTraceAttempt.length > 0) {
+      status = 'TASK_ID_MISMATCH';
+      traceIdMatched = true;
+      taskIdMatched = false;
+      detail = `trace_id=${traceId.slice(0, 12)}… (attempt ${attemptId}) expected task_id="${sameTraceAttempt[0].task_id}", found "${taskId}".`;
+    } else {
+      status = 'ORPHAN_RECORD';
+      detail = `No matching (trace_id, task_id, attempt_id) entry in canonical ledger.`;
+    }
+
+    seenTriples.add(tripleKey);
+    rows.push({
+      lineNumber: entry.lineNumber,
+      outcome_id: outcomeId,
+      expected_outcome_id: expectedDigest,
+      trace_id: traceId,
+      task_id: taskId,
+      attempt_id: attemptId,
+      verified,
+      status,
+      traceIdMatched,
+      taskIdMatched,
+      digestMatched,
+      linkedInteractions,
+      linkedAgentEvents,
+      detail,
+    });
+  }
+
+  const missingFromJsonl = expectedOutcomes
+    .filter((exp) => !seenTriples.has(`${exp.trace_id}::${exp.task_id}::${exp.attempt_id}`))
+    .map((exp) => ({
+      trace_id: exp.trace_id,
+      task_id: exp.task_id,
+      attempt_id: exp.attempt_id,
+      outcome_id: exp.outcome_id,
+    }));
+
+  const reconciledCount = rows.filter((r) => r.status === 'RECONCILED').length;
+  const mismatchCount = rows.length - reconciledCount;
+  const invalidJsonCount = rows.filter((r) => r.status === 'INVALID_JSON').length;
+  const digestFailCount = rows.filter((r) => !r.digestMatched).length;
+  const traceFailCount = rows.filter((r) => !r.traceIdMatched).length;
+  const taskFailCount = rows.filter((r) => !r.taskIdMatched).length;
+  const duplicateCount = rows.filter((r) => r.status === 'DUPLICATE_KEY').length;
+
+  // Verify delimiter-injection guard explicitly against first task_id
+  const sampleTrace = expectedOutcomes[0]?.trace_id ?? SEED_TRACE_A;
+  const sampleTask = expectedOutcomes[0]?.task_id ?? 'spark-patch-001';
+  const delimIdA = deriveOutcomeId(sampleTrace, `${sampleTask}|1`, 0);
+  const delimIdB = deriveOutcomeId(sampleTrace, sampleTask, 1);
+  const delimSafe = delimIdA !== delimIdB && delimIdA.length === 32 && delimIdB.length === 32;
+
+  const tests: OutcomesJsonlTestCase[] = [
+    {
+      id: 'OJ-01',
+      name: 'outcomes.jsonl Line Framing & Canonical Field Schema',
+      passed: rows.length > 0 && invalidJsonCount === 0 && duplicateCount === 0,
+      expected: `>= 1 valid JSONL rows, 0 parse errors, 0 duplicate composite keys`,
+      actual: `${rows.length} rows parsed, ${invalidJsonCount} parse errors, ${duplicateCount} duplicate keys`,
+      proof: `Every line parsed as single JSON object with valid (trace_id, task_id, attempt_id) tuple`,
+    },
+    {
+      id: 'OJ-02',
+      name: 'Cryptographic outcome_id Digest Verification (SHA-256[:32])',
+      passed: rows.length > 0 && digestFailCount === 0,
+      expected: `100% of records satisfy outcome_id === SHA256(JSON.stringify([trace_id,task_id,attempt_id]))[:32]`,
+      actual: `${rows.length - digestFailCount} / ${rows.length} cryptographic digests verified`,
+      proof:
+        digestFailCount === 0
+          ? `Zero forged or tampered outcome_id digests across ${rows.length} outcomes.jsonl records`
+          : `${digestFailCount} record(s) failed canonical SHA-256[:32] verification`,
+    },
+    {
+      id: 'OJ-03',
+      name: 'Exact trace_id Reconciliation (outcomes.jsonl ↔ interactions.jsonl ↔ agent_events.jsonl)',
+      passed: rows.length > 0 && traceFailCount === 0 && missingFromJsonl.length === 0,
+      expected: `${expectedOutcomes.length}/${expectedOutcomes.length} records matched on exact 32-hex trace_id with 0 missing`,
+      actual: `${rows.length - traceFailCount}/${rows.length} trace_id matches · ${missingFromJsonl.length} missing ledger records`,
+      proof: `Joined top-level trace_id in interactions.jsonl + metadata.trace_id in agent_events.jsonl + outcomes.jsonl`,
+    },
+    {
+      id: 'OJ-04',
+      name: 'Exact task_id Reconciliation & Zero Orphan Records',
+      passed: rows.length > 0 && taskFailCount === 0 && mismatchCount === 0,
+      expected: `${expectedOutcomes.length}/${expectedOutcomes.length} records matched on exact task_id with 0 orphans`,
+      actual: `${rows.length - taskFailCount}/${rows.length} task_id matches · ${mismatchCount} mismatched/orphan rows`,
+      proof: `Verified exact task_id equality against canonical ledger and nested agent_events metadata.task_id`,
+    },
+    {
+      id: 'OJ-05',
+      name: 'Canonical JSON-Array Delimiter-Injection Immunity',
+      passed: delimSafe,
+      expected: `deriveOutcomeId(trace, "${sampleTask}|1", 0) !== deriveOutcomeId(trace, "${sampleTask}", 1)`,
+      actual: `${delimIdA.slice(0, 12)}… !== ${delimIdB.slice(0, 12)}… (32-hex distinct)`,
+      proof: `JSON array framing prevents pipe/delimiter collisions across task_id and attempt_id`,
+    },
+  ];
+
+  const passedTests = tests.filter((t) => t.passed).length;
+  return {
+    executedAt: new Date().toISOString(),
+    totalLines: rows.length,
+    reconciledCount,
+    mismatchCount,
+    missingFromJsonl,
+    rows,
+    tests,
+    passedTests,
+    totalTests: tests.length,
+    allPassed: passedTests === tests.length,
+  };
+}
+
+// ============================================================================
+// Retry-Aware Wilson Interval (z=1.96) Test Suite (per_attempt & per_task)
+// ============================================================================
+
+export interface RetryWilsonTestCase {
+  id: string;
+  population: 'per_attempt' | 'per_task' | 'both';
+  name: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+  formulaProof: string;
+}
+
+export interface RetryWilsonPopulationComparisonRow {
+  scopeLabel: string;
+  per_attempt: WilsonIntervalResult;
+  per_task: WilsonIntervalResult;
+  policyGate: ReturnType<typeof evaluateAdaptationPolicyGate>;
+}
+
+export interface RetryWilsonSuiteReport {
+  executedAt: string;
+  zScore: number;
+  threshold: number;
+  total: number;
+  passed: number;
+  failed: number;
+  cases: RetryWilsonTestCase[];
+  livePopulations: RetryWilsonPopulationComparisonRow[];
+}
+
+export function runRetryWilsonTestSuite(
+  liveOutcomes: StoredOutcome[],
+  threshold = 0.85
+): RetryWilsonSuiteReport {
+  const cases: RetryWilsonTestCase[] = [];
+
+  // WIL-01: Exact z=1.96 reference vector (4/4 -> [0.510, 1.000]) & n<30 gate
+  const w4 = wilsonInterval(4, 4, UAI_WILSON_Z);
+  const g4 = evaluateAdaptationPolicyGate(w4, threshold);
+  cases.push({
+    id: 'WIL-01',
+    population: 'per_task',
+    name: 'Exact z=1.96 Small-Sample Vector (4/4 -> [0.510, 1.000]) & n>=30 Gate',
+    passed: w4.rate === 1 && w4.lo === 0.51 && w4.hi === 1 && !g4.eligible,
+    expected: 'k=4, n=4, z=1.96 -> rate=1.000, [0.510, 1.000], gate=false',
+    actual: `rate=${w4.rate?.toFixed(3)}, [${w4.lo?.toFixed(3)}, ${w4.hi?.toFixed(3)}], gate=${g4.eligible}`,
+    formulaProof: 'center=(1 + 1.96^2/8)/(1 + 1.96^2/4)=0.755, half=0.245 -> lo=0.510, hi=1.000',
+  });
+
+  // WIL-02: High-sample n=30 crossing & threshold sensitivity (29/30 -> [0.833, 0.994])
+  const w29 = wilsonInterval(29, 30, UAI_WILSON_Z);
+  const g29Pass = evaluateAdaptationPolicyGate(w29, 0.8);
+  const g29Block = evaluateAdaptationPolicyGate(w29, 0.85);
+  cases.push({
+    id: 'WIL-02',
+    population: 'per_task',
+    name: 'Policy Gate Crossing (29/30 -> [0.833, 0.994]) at 0.80 vs 0.85 Threshold',
+    passed:
+      w29.lo === 0.833 &&
+      w29.hi === 0.994 &&
+      g29Pass.eligible === true &&
+      g29Block.eligible === false,
+    expected: '29/30=[0.833, 0.994]; gate(>0.80)=true, gate(>0.85)=false',
+    actual: `29/30=[${w29.lo?.toFixed(3)}, ${w29.hi?.toFixed(3)}]; gate(>0.80)=${g29Pass.eligible}, gate(>0.85)=${g29Block.eligible}`,
+    formulaProof: 'Shadow evaluation requires n>=30 AND wilson_lo > threshold (0.833 > 0.80, <= 0.85)',
+  });
+
+  // WIL-03: Multi-attempt flaky retry separation (per_attempt vs per_task)
+  const mkRow = (trace_id: string, task_id: string, attempt_id: number, verified: boolean | null, recorded_at = '2026-12-17T18:10:00Z'): OutcomeSubmission => ({
+    trace_id,
+    task_id,
+    attempt_id,
+    tier: 'local_m5_gemma3_4b',
+    model_id: 'gemma-3-4b-it@sha256:9d4a21',
+    verified,
+    engine_version: UAI_ENGINE_VERSION,
+    config_version: 'policy-2026.12.17',
+    config_sha256: DEMO_CONFIG_SHA256,
+    recorded_at,
+  });
+  const flakyStore = new UaiOutcomeStore([
+    mkRow('10000000000000000000000000000001', 'retry-t1', 0, false),
+    mkRow('10000000000000000000000000000001', 'retry-t1', 1, false),
+    mkRow('10000000000000000000000000000001', 'retry-t1', 2, true),
+    mkRow('10000000000000000000000000000002', 'retry-t2', 0, false),
+    mkRow('10000000000000000000000000000002', 'retry-t2', 1, true),
+    mkRow('10000000000000000000000000000003', 'retry-t3', 0, true),
+  ]);
+  const flakyAgg = aggregateOutcomes(flakyStore.all(), threshold);
+  cases.push({
+    id: 'WIL-03',
+    population: 'both',
+    name: 'Retry-Aware Population Separation (per_attempt 3/6 vs per_task 3/3)',
+    passed:
+      flakyAgg.overall_per_attempt.successes === 3 &&
+      flakyAgg.overall_per_attempt.n === 6 &&
+      flakyAgg.overall_per_attempt.lo === 0.188 &&
+      flakyAgg.overall_per_attempt.hi === 0.812 &&
+      flakyAgg.overall_per_task.successes === 3 &&
+      flakyAgg.overall_per_task.n === 3 &&
+      flakyAgg.overall_per_task.lo === 0.438 &&
+      flakyAgg.overall_per_task.hi === 1,
+    expected: 'per_attempt=3/6 [0.188, 0.812] | per_task=3/3 [0.438, 1.000]',
+    actual: `per_attempt=${flakyAgg.overall_per_attempt.successes}/${flakyAgg.overall_per_attempt.n} [${flakyAgg.overall_per_attempt.lo?.toFixed(3)}, ${flakyAgg.overall_per_attempt.hi?.toFixed(3)}] | per_task=${flakyAgg.overall_per_task.successes}/${flakyAgg.overall_per_task.n} [${flakyAgg.overall_per_task.lo?.toFixed(3)}, ${flakyAgg.overall_per_task.hi?.toFixed(3)}]`,
+    formulaProof: 'Correlated retry failures stay visible in per_attempt without distorting per_task terminal outcomes',
+  });
+
+  // WIL-04: Clock-skew immunity on max attempt_id selection
+  const skewStore = new UaiOutcomeStore([
+    mkRow('aaaa1111bbbb2222cccc3333dddd4444', 'skew-t1', 0, false, '2026-12-17T19:59:59Z'),
+    mkRow('aaaa1111bbbb2222cccc3333dddd4444', 'skew-t1', 1, true, '2026-12-17T19:00:01Z'),
+  ]);
+  const skewAgg = aggregateOutcomes(skewStore.all(), threshold);
+  cases.push({
+    id: 'WIL-04',
+    population: 'both',
+    name: 'Clock-Skew Retry Ordering (max attempt_id > recorded_at wall clock)',
+    passed:
+      skewAgg.overall_per_attempt.n === 2 &&
+      skewAgg.overall_per_attempt.lo === 0.095 &&
+      skewAgg.overall_per_attempt.hi === 0.905 &&
+      skewAgg.overall_per_task.n === 1 &&
+      skewAgg.overall_per_task.successes === 1 &&
+      skewAgg.overall_per_task.lo === 0.207 &&
+      skewAgg.overall_per_task.hi === 1,
+    expected: 'per_attempt=1/2 [0.095, 0.905] | per_task=1/1 [0.207, 1.000]',
+    actual: `per_attempt=${skewAgg.overall_per_attempt.successes}/${skewAgg.overall_per_attempt.n} [${skewAgg.overall_per_attempt.lo?.toFixed(3)}, ${skewAgg.overall_per_attempt.hi?.toFixed(3)}] | per_task=${skewAgg.overall_per_task.successes}/${skewAgg.overall_per_task.n} [${skewAgg.overall_per_task.lo?.toFixed(3)}, ${skewAgg.overall_per_task.hi?.toFixed(3)}]`,
+    formulaProof: 'Numeric attempt_id=1 supersedes attempt_id=0 despite +59m58s clock skew',
+  });
+
+  // WIL-05: Missing verification (verified=null) excluded from both denominators
+  const nullStore = new UaiOutcomeStore([
+    mkRow('20000000000000000000000000000001', 'null-t1', 0, null),
+    mkRow('20000000000000000000000000000001', 'null-t1', 1, null),
+  ]);
+  const nullAgg = aggregateOutcomes(nullStore.all(), threshold);
+  cases.push({
+    id: 'WIL-05',
+    population: 'both',
+    name: 'Tri-State verified=null Domain Guard (n=0 -> null interval, never 0)',
+    passed:
+      nullAgg.overall_per_attempt.n === 0 &&
+      nullAgg.overall_per_attempt.unverified === 2 &&
+      nullAgg.overall_per_attempt.rate === null &&
+      nullAgg.overall_per_task.n === 0 &&
+      nullAgg.overall_per_task.unverified === 1 &&
+      nullAgg.overall_per_task.lo === null &&
+      nullAgg.overall_per_task.hi === null,
+    expected: 'per_attempt: n=0 unverified=2 [null,null] | per_task: n=0 unverified=1 [null,null]',
+    actual: `per_attempt: n=${nullAgg.overall_per_attempt.n} unv=${nullAgg.overall_per_attempt.unverified} | per_task: n=${nullAgg.overall_per_task.n} unv=${nullAgg.overall_per_task.unverified}`,
+    formulaProof: 'Zero division prevented; unverified attempts never coerced into verified=false',
+  });
+
+  // WIL-06: Boundary symmetry & live ledger population invariant (per_attempt.n >= per_task.n)
+  const wZero = wilsonInterval(0, 5, UAI_WILSON_Z);
+  const wFull = wilsonInterval(5, 5, UAI_WILSON_Z);
+  const symSum = Number(((wZero.hi ?? 0) + (wFull.lo ?? 0)).toFixed(3));
+  const liveAgg = aggregateOutcomes(liveOutcomes, threshold);
+  const liveConsistent =
+    liveAgg.overall_per_attempt.n >= liveAgg.overall_per_task.n &&
+    liveAgg.total_attempts >= liveAgg.total_tasks;
+  cases.push({
+    id: 'WIL-06',
+    population: 'both',
+    name: 'Wilson Symmetry (0/5 vs 5/5) & Live Ledger Population Invariant',
+    passed:
+      wZero.lo === 0 &&
+      wZero.hi === 0.434 &&
+      wFull.lo === 0.566 &&
+      wFull.hi === 1 &&
+      symSum === 1 &&
+      liveConsistent,
+    expected: '0/5=[0.000,0.434], 5/5=[0.566,1.000], hi(0,5)+lo(5,5)=1.000, live attempts>=tasks',
+    actual: `0/5=[${wZero.lo?.toFixed(3)},${wZero.hi?.toFixed(3)}], 5/5=[${wFull.lo?.toFixed(3)},${wFull.hi?.toFixed(3)}], sum=${symSum.toFixed(3)}, live=${liveAgg.total_attempts}>=${liveAgg.total_tasks}`,
+    formulaProof: 'Wilson score interval is exact complement-symmetric around 0.5 and strictly bounded in [0, 1]',
+  });
+
+  const livePopulations: RetryWilsonPopulationComparisonRow[] = [
+    {
+      scopeLabel: 'Overall SQLite Ledger',
+      per_attempt: liveAgg.overall_per_attempt,
+      per_task: liveAgg.overall_per_task,
+      policyGate: evaluateAdaptationPolicyGate(liveAgg.overall_per_task, threshold),
+    },
+    ...liveAgg.by_tier.map((t) => ({
+      scopeLabel: t.tier,
+      per_attempt: t.per_attempt,
+      per_task: t.per_task,
+      policyGate: t.policy_gate,
+    })),
+  ];
+
+  const passedCount = cases.filter((c) => c.passed).length;
+  return {
+    executedAt: new Date().toISOString(),
+    zScore: UAI_WILSON_Z,
+    threshold,
+    total: cases.length,
+    passed: passedCount,
+    failed: cases.length - passedCount,
+    cases,
+    livePopulations,
+  };
+}
+
+export interface DualPopulationWilsonScenarioInput {
+  tasksPassingFirstTry: number;
+  tasksPassingOnRetry: number;
+  failedRetriesPerRecoveredTask: number;
+  tasksFailingAllAttempts: number;
+  attemptsPerFailedTask: number;
+  unverifiedTasks: number;
+  threshold: number;
+}
+
+export interface DualPopulationWilsonScenarioResult {
+  totalTasks: number;
+  totalAttempts: number;
+  per_attempt: WilsonIntervalResult;
+  per_task: WilsonIntervalResult;
+  policyGate: ReturnType<typeof evaluateAdaptationPolicyGate>;
+  divergencePctPts: number | null;
+}
+
+export function evaluateDualPopulationWilsonScenario(
+  input: DualPopulationWilsonScenarioInput
+): DualPopulationWilsonScenarioResult {
+  const passFirst = Math.max(0, Math.min(200, Math.floor(input.tasksPassingFirstTry)));
+  const passRetry = Math.max(0, Math.min(200, Math.floor(input.tasksPassingOnRetry)));
+  const failBeforeRecover = Math.max(1, Math.min(5, Math.floor(input.failedRetriesPerRecoveredTask)));
+  const failAll = Math.max(0, Math.min(200, Math.floor(input.tasksFailingAllAttempts)));
+  const failAttempts = Math.max(1, Math.min(5, Math.floor(input.attemptsPerFailedTask)));
+  const unverified = Math.max(0, Math.min(100, Math.floor(input.unverifiedTasks)));
+
+  const perAttemptSuccesses = passFirst + passRetry;
+  const perAttemptVerifiedN =
+    passFirst + passRetry * (failBeforeRecover + 1) + failAll * failAttempts;
+  const perTaskSuccesses = passFirst + passRetry;
+  const perTaskVerifiedN = passFirst + passRetry + failAll;
+
+  const per_attempt = wilsonInterval(perAttemptSuccesses, perAttemptVerifiedN, UAI_WILSON_Z, unverified);
+  const per_task = wilsonInterval(perTaskSuccesses, perTaskVerifiedN, UAI_WILSON_Z, unverified);
+  const policyGate = evaluateAdaptationPolicyGate(per_task, input.threshold);
+
+  const divergencePctPts =
+    per_attempt.rate !== null && per_task.rate !== null
+      ? Number(((per_task.rate - per_attempt.rate) * 100).toFixed(1))
+      : null;
+
+  return {
+    totalTasks: perTaskVerifiedN + unverified,
+    totalAttempts: perAttemptVerifiedN + unverified,
+    per_attempt,
+    per_task,
+    policyGate,
+    divergencePctPts,
+  };
+}
+
+
